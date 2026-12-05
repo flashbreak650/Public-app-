@@ -1,0 +1,69 @@
+export const CATEGORIES = [
+  'All apps',
+  'Games',
+  'Social',
+  'Tools',
+  'Photo & Video',
+  'Education',
+  'Productivity',
+  'Entertainment',
+] as const;
+
+export interface AppItem {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  version: string;
+  size: string;
+  developer: string;
+  packageName?: string;
+  minSdk?: string;
+  downloads?: number;
+  iconUrl: string;
+  screenshots: string[];
+  fileName?: string;
+  fileSize?: number;
+  ownerId: string;
+  ownerName?: string;
+  status: 'public' | 'hidden';
+  createdAt: string;
+}
+
+export interface ReviewItem {
+  id: string;
+  appId: string;
+  userId: string;
+  userName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
+
+export interface UserSession {
+  userId: string;
+  name: string;
+  email: string;
+}
+
+export interface AdminOverview {
+  stats: {
+    totalApps: number;
+    publishedApps: number;
+    hiddenApps: number;
+    totalReviews: number;
+  };
+  apps: AppItem[];
+  reviews: ReviewItem[];
+}
+
+export interface PublishFormState {
+  name: string;
+  description: string;
+  category: string;
+  version: string;
+  size: string;
+  developer: string;
+  packageName: string;
+  minSdk: string;
+}

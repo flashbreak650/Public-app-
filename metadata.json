@@ -1,0 +1,6 @@
+{
+  "name": "AppNest",
+  "description": "AppNest — Publish, Share & Discover Apps. A public home for apps made by everyone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
