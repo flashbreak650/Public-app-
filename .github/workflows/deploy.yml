@@ -1,0 +1,44 @@
+name: Auto Deploy AppNest
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-trigger-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check and build
+        run: npm run lint && npm run build
+
+      - name: Trigger server deploy webhook
+        if: ${{ secrets.DEPLOY_WEBHOOK_URL != '' }}
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+          GITHUB_WEBHOOK_SECRET: ${{ secrets.GITHUB_WEBHOOK_SECRET }}
+        run: |
+          BODY="{\"ref\":\"${{ github.ref }}\",\"head_commit\":{\"message\":\"${{ github.event.head_commit.message }}\"},\"pusher\":{\"name\":\"${{ github.actor }}\"}}"
+          if [ -n "$GITHUB_WEBHOOK_SECRET" ]; then
+            SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | sed 's/^.* //')"
+            curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL" \
+              -H "Content-Type: application/json" \
+              -H "X-Hub-Signature-256: $SIG" \
+              -d "$BODY"
+          else
+            curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL" \
+              -H "Content-Type: application/json" \
+              -d "$BODY"
+          fi

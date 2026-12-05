@@ -1,9 +1,18 @@
+import { auth } from './firebase';
 import { UserSession } from './types';
 
 const STORAGE_KEY = 'appnest_user_session';
 
 export function getStoredUser(): UserSession | null {
   try {
+    if (auth.currentUser) {
+      return {
+        userId: auth.currentUser.uid,
+        name: auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'Google User',
+        email: auth.currentUser.email || '',
+        photoUrl: auth.currentUser.photoURL || '',
+      };
+    }
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as UserSession;
@@ -26,14 +35,27 @@ export function setStoredUser(user: UserSession | null): void {
   }
 }
 
-function authHeaders(): Record<string, string> {
+async function authHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  const fbUser = auth.currentUser;
+  if (fbUser) {
+    try {
+      const token = await fbUser.getIdToken();
+      headers['Authorization'] = `Bearer ${token}`;
+      headers['x-user-id'] = fbUser.uid;
+      headers['x-user-name'] = fbUser.displayName || fbUser.email?.split('@')[0] || 'Google User';
+      headers['x-user-email'] = fbUser.email || '';
+      return headers;
+    } catch {
+      // fall back below
+    }
+  }
   const user = getStoredUser();
-  if (!user) return {};
-  return {
-    'x-user-id': user.userId,
-    'x-user-name': user.name,
-    'x-user-email': user.email,
-  };
+  if (!user) return headers;
+  headers['x-user-id'] = user.userId;
+  headers['x-user-name'] = user.name;
+  headers['x-user-email'] = user.email;
+  return headers;
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {
@@ -64,21 +86,21 @@ async function handleResponse<T>(res: Response): Promise<T> {
 }
 
 export async function apiGet<T>(url: string): Promise<T> {
+  const headers = await authHeaders();
   const res = await fetch(url, {
     method: 'GET',
-    headers: {
-      ...authHeaders(),
-    },
+    headers,
   });
   return handleResponse<T>(res);
 }
 
 export async function apiPost<T>(url: string, body: unknown): Promise<T> {
+  const headers = await authHeaders();
   const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders(),
+      ...headers,
     },
     body: JSON.stringify(body),
   });
@@ -86,11 +108,12 @@ export async function apiPost<T>(url: string, body: unknown): Promise<T> {
 }
 
 export async function apiPut<T>(url: string, body: unknown): Promise<T> {
+  const headers = await authHeaders();
   const res = await fetch(url, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders(),
+      ...headers,
     },
     body: JSON.stringify(body),
   });
@@ -98,11 +121,10 @@ export async function apiPut<T>(url: string, body: unknown): Promise<T> {
 }
 
 export async function apiDelete<T>(url: string): Promise<T> {
+  const headers = await authHeaders();
   const res = await fetch(url, {
     method: 'DELETE',
-    headers: {
-      ...authHeaders(),
-    },
+    headers,
   });
   return handleResponse<T>(res);
 }

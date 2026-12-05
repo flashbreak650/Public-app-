@@ -44,6 +44,17 @@ export interface UserSession {
   userId: string;
   name: string;
   email: string;
+  photoUrl?: string;
+}
+
+export interface GitHubSyncConfig {
+  repoUrl: string;
+  branch: string;
+  webhookSecret: string;
+  lastSyncAt: string;
+  lastSyncStatus: string;
+  lastCommitMessage: string;
+  gitConnected: boolean;
 }
 
 export interface AdminOverview {
@@ -51,10 +62,12 @@ export interface AdminOverview {
     totalApps: number;
     publishedApps: number;
     hiddenApps: number;
+    totalDownloads: number;
     totalReviews: number;
   };
   apps: AppItem[];
   reviews: ReviewItem[];
+  github: GitHubSyncConfig;
 }
 
 export interface PublishFormState {

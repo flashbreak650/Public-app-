@@ -4,11 +4,39 @@ import type { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { getApp, getApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function getFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      if (cfg.projectId && cfg.projectId !== 'remixed-project-id') {
+        return cfg.projectId;
+      }
+    }
+  } catch {
+    // ignore missing config
+  }
+  return '';
+}
+
+const firebaseProjectId = getFirebaseProjectId();
+const firebaseAdminApp = firebaseProjectId
+  ? getApps().length
+    ? getApp()
+    : initializeAdminApp({ projectId: firebaseProjectId })
+  : null;
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(__dirname, 'data');
@@ -53,9 +81,34 @@ export interface ReviewRecord {
   createdAt: string;
 }
 
+export interface GitHubConfigRecord {
+  repoUrl: string;
+  branch: string;
+  webhookSecret: string;
+  lastSyncAt: string;
+  lastSyncStatus: string;
+  lastCommitMessage: string;
+}
+
 interface DatabaseSchema {
   apps: AppRecord[];
   reviews: ReviewRecord[];
+  github?: GitHubConfigRecord;
+}
+
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+function defaultGitHubConfig(): GitHubConfigRecord {
+  return {
+    repoUrl: '',
+    branch: 'main',
+    webhookSecret: process.env.GITHUB_WEBHOOK_SECRET || '',
+    lastSyncAt: '',
+    lastSyncStatus: '',
+    lastCommitMessage: '',
+  };
 }
 
 function ensureDirectories() {
@@ -79,6 +132,7 @@ function getEmptyDatabase(): DatabaseSchema {
   return {
     apps: [],
     reviews: [],
+    github: defaultGitHubConfig(),
   };
 }
 
@@ -95,6 +149,7 @@ function readDb(): DatabaseSchema {
     return {
       apps: Array.isArray(parsed.apps) ? parsed.apps : [],
       reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+      github: parsed.github ? { ...defaultGitHubConfig(), ...parsed.github } : defaultGitHubConfig(),
     };
   } catch {
     const empty = getEmptyDatabase();
@@ -108,16 +163,24 @@ function writeDb(db: DatabaseSchema) {
   fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
 }
 
-function getRequestUser(req: Request) {
-  const userId = String(req.header('x-user-id') || '').trim();
-  const userName = String(req.header('x-user-name') || '').trim();
-  const userEmail = String(req.header('x-user-email') || '').trim();
-  if (!userId) return null;
-  return {
-    userId,
-    name: userName || userEmail || 'Creator',
-    email: userEmail,
-  };
+async function getRequestUser(req: Request) {
+  const authHeader = String(req.header('authorization') || '').trim();
+  if (authHeader.startsWith('Bearer ') && firebaseAdminApp) {
+    const idToken = authHeader.slice(7).trim();
+    if (idToken) {
+      try {
+        const decoded = await getAdminAuth(firebaseAdminApp).verifyIdToken(idToken);
+        return {
+          userId: decoded.uid,
+          name: String(decoded.name || decoded.email?.split('@')[0] || 'Google User'),
+          email: String(decoded.email || ''),
+        };
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
 }
 
 function stripPrivateAppFields(app: AppRecord) {
@@ -152,12 +215,85 @@ function injectAppMetaTags(html: string, app: AppRecord, origin: string): string
     );
 }
 
+function isGitConnected(): boolean {
+  return fs.existsSync(path.join(__dirname, '.git'));
+}
+
+async function runGitHubSync(branchInput: string, commitMessage?: string): Promise<{ ok: boolean; status: string }> {
+  const branch = /^[a-zA-Z0-9._/-]+$/.test(branchInput) ? branchInput : 'main';
+  const now = new Date().toISOString();
+
+  if (!isGitConnected()) {
+    const msg =
+      'Push logged. Note: This container has no .git checkout attached — use .github/workflows/deploy.yml or run from a Git-cloned Node host (VPS / Render / Railway) to pull code automatically.';
+    const db = readDb();
+    db.github = {
+      ...(db.github || defaultGitHubConfig()),
+      lastSyncAt: now,
+      lastSyncStatus: msg,
+      lastCommitMessage: commitMessage || db.github?.lastCommitMessage || '',
+    };
+    writeDb(db);
+    return { ok: true, status: msg };
+  }
+
+  try {
+    await execFileAsync('git', ['fetch', 'origin', branch], { cwd: __dirname, timeout: 45000 });
+    await execFileAsync('git', ['reset', '--hard', `origin/${branch}`], { cwd: __dirname, timeout: 30000 });
+    await execFileAsync('npm', ['install', '--omit=dev'], { cwd: __dirname, timeout: 120000 });
+    await execFileAsync('npm', ['run', 'build'], { cwd: __dirname, timeout: 120000 });
+
+    const { stdout: latestMsg } = await execFileAsync('git', ['log', '-1', '--pretty=%s'], {
+      cwd: __dirname,
+      timeout: 5000,
+    });
+    const statusMsg = `Synced & rebuilt branch "${branch}" successfully.`;
+    const db = readDb();
+    db.github = {
+      ...(db.github || defaultGitHubConfig()),
+      lastSyncAt: now,
+      lastSyncStatus: statusMsg,
+      lastCommitMessage: commitMessage || latestMsg.trim(),
+    };
+    writeDb(db);
+    return { ok: true, status: statusMsg };
+  } catch (err) {
+    const errMsg = `Sync failed: ${err instanceof Error ? err.message : 'Unknown git/build error'}`;
+    const db = readDb();
+    db.github = {
+      ...(db.github || defaultGitHubConfig()),
+      lastSyncAt: now,
+      lastSyncStatus: errMsg,
+      lastCommitMessage: commitMessage || db.github?.lastCommitMessage || '',
+    };
+    writeDb(db);
+    return { ok: false, status: errMsg };
+  }
+}
+
+function verifyGitHubSignature(rawBody: Buffer | undefined, signatureHeader: string, secret: string): boolean {
+  if (!secret) return true;
+  if (!rawBody || !signatureHeader.startsWith('sha256=')) return false;
+  const expected = `sha256=${crypto.createHmac('sha256', secret).update(rawBody).digest('hex')}`;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(signatureHeader, 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
 async function startServer() {
   ensureDirectories();
   readDb();
 
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req, _res, buf) => {
+        (req as RawBodyRequest).rawBody = buf;
+      },
+    })
+  );
   app.use('/uploads', express.static(UPLOADS_DIR));
 
   // Public apps list
@@ -171,10 +307,10 @@ async function startServer() {
   });
 
   // Upload icon or screenshot image (base64)
-  app.post('/api/apps/upload-image', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.post('/api/apps/upload-image', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
-      res.status(401).json({ error: 'অনুগ্রহ করে আগে Sign in করো।' });
+      res.status(401).json({ error: 'অনুগ্রহ করে আগে Google দিয়ে Sign in করো।' });
       return;
     }
 
@@ -213,10 +349,10 @@ async function startServer() {
   });
 
   // Upload APK chunk (base64)
-  app.post('/api/apps/upload-chunk', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.post('/api/apps/upload-chunk', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
-      res.status(401).json({ error: 'অনুগ্রহ করে আগে Sign in করো।' });
+      res.status(401).json({ error: 'অনুগ্রহ করে আগে Google দিয়ে Sign in করো।' });
       return;
     }
 
@@ -236,10 +372,10 @@ async function startServer() {
   });
 
   // Finalize chunked APK upload & publish app
-  app.post('/api/apps/finalize-upload', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.post('/api/apps/finalize-upload', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
-      res.status(401).json({ error: 'অনুগ্রহ করে আগে Sign in করো।' });
+      res.status(401).json({ error: 'অনুগ্রহ করে আগে Google দিয়ে Sign in করো।' });
       return;
     }
 
@@ -358,8 +494,10 @@ async function startServer() {
       return;
     }
 
-    db.apps[idx] = { ...found, downloads: (found.downloads || 0) + 1 };
-    writeDb(db);
+    if (req.method !== 'HEAD') {
+      db.apps[idx] = { ...found, downloads: (found.downloads || 0) + 1 };
+      writeDb(db);
+    }
 
     const stat = fs.statSync(found.apkPath);
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
@@ -382,10 +520,10 @@ async function startServer() {
     res.json({ reviews });
   });
 
-  app.post('/api/apps/:id/reviews', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.post('/api/apps/:id/reviews', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
-      res.status(401).json({ error: 'রিভিউ দিতে আগে Sign in করো।' });
+      res.status(401).json({ error: 'রিভিউ দিতে আগে Google দিয়ে Sign in করো।' });
       return;
     }
     const db = readDb();
@@ -417,20 +555,24 @@ async function startServer() {
   });
 
   // Admin overview
-  app.get('/api/admin/overview', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.get('/api/admin/overview', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
-      res.status(401).json({ error: 'Admin access-এর জন্য Sign in করো।' });
+      res.status(401).json({ error: 'Admin access-এর জন্য Google দিয়ে Sign in করো।' });
       return;
     }
     const db = readDb();
     const publishedApps = db.apps.filter((a) => a.status === 'public').length;
     const hiddenApps = db.apps.length - publishedApps;
+    const totalDownloads = db.apps.reduce((sum, a) => sum + (a.downloads || 0), 0);
+    const gh = db.github || defaultGitHubConfig();
+
     res.json({
       stats: {
         totalApps: db.apps.length,
         publishedApps,
         hiddenApps,
+        totalDownloads,
         totalReviews: db.reviews.length,
       },
       apps: db.apps
@@ -440,12 +582,16 @@ async function startServer() {
       reviews: db.reviews
         .slice()
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+      github: {
+        ...gh,
+        gitConnected: isGitConnected(),
+      },
     });
   });
 
-  // Admin toggle app visibility
-  app.put('/api/admin/apps/:id', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  // Admin edit app / toggle visibility
+  app.put('/api/admin/apps/:id', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
       res.status(401).json({ error: 'Admin access পাওয়া যায়নি।' });
       return;
@@ -456,9 +602,24 @@ async function startServer() {
       res.status(404).json({ error: 'অ্যাপটি পাওয়া যায়নি।' });
       return;
     }
-    const nextStatus = req.body?.status === 'hidden' ? 'hidden' : 'public';
+
+    const current = db.apps[idx];
+    const body = req.body || {};
+    const nextStatus =
+      body.status === 'hidden' ? 'hidden' : body.status === 'public' ? 'public' : current.status;
+
     db.apps[idx] = {
-      ...db.apps[idx],
+      ...current,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 70) : current.name,
+      description:
+        typeof body.description === 'string' && body.description.trim()
+          ? body.description.trim().slice(0, 500)
+          : current.description,
+      category: typeof body.category === 'string' && body.category.trim() ? body.category.trim() : current.category,
+      version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : current.version,
+      developer: typeof body.developer === 'string' ? body.developer.trim() : current.developer,
+      packageName: typeof body.packageName === 'string' ? body.packageName.trim() : current.packageName,
+      minSdk: typeof body.minSdk === 'string' ? body.minSdk.trim() : current.minSdk,
       status: nextStatus,
     };
     writeDb(db);
@@ -466,8 +627,8 @@ async function startServer() {
   });
 
   // Admin delete app
-  app.delete('/api/admin/apps/:id', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.delete('/api/admin/apps/:id', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
       res.status(401).json({ error: 'Admin access পাওয়া যায়নি।' });
       return;
@@ -494,8 +655,8 @@ async function startServer() {
   });
 
   // Admin delete review
-  app.delete('/api/admin/reviews/:id', (req: Request, res: Response) => {
-    const user = getRequestUser(req);
+  app.delete('/api/admin/reviews/:id', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
     if (!user) {
       res.status(401).json({ error: 'Admin access পাওয়া যায়নি।' });
       return;
@@ -504,6 +665,83 @@ async function startServer() {
     db.reviews = db.reviews.filter((r) => r.id !== req.params.id);
     writeDb(db);
     res.json({ ok: true });
+  });
+
+  // Admin save GitHub auto-sync config
+  app.put('/api/admin/github/config', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Admin access পাওয়া যায়নি।' });
+      return;
+    }
+    const { repoUrl, branch, webhookSecret } = req.body || {};
+    const cleanBranch = String(branch || 'main').trim() || 'main';
+    const db = readDb();
+    db.github = {
+      ...(db.github || defaultGitHubConfig()),
+      repoUrl: String(repoUrl || '').trim().slice(0, 300),
+      branch: /^[a-zA-Z0-9._/-]+$/.test(cleanBranch) ? cleanBranch : 'main',
+      webhookSecret: String(webhookSecret || '').trim().slice(0, 128),
+    };
+    writeDb(db);
+    res.json({
+      github: {
+        ...db.github,
+        gitConnected: isGitConnected(),
+      },
+    });
+  });
+
+  // Admin manual trigger sync from GitHub
+  app.post('/api/admin/github/sync', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Admin access পাওয়া যায়নি।' });
+      return;
+    }
+    const db = readDb();
+    const branch = db.github?.branch || 'main';
+    const result = await runGitHubSync(branch);
+    const updatedDb = readDb();
+    res.status(result.ok ? 200 : 500).json({
+      ok: result.ok,
+      status: result.status,
+      github: {
+        ...(updatedDb.github || defaultGitHubConfig()),
+        gitConnected: isGitConnected(),
+      },
+    });
+  });
+
+  // GitHub Push Webhook endpoint (verifies HMAC-SHA256 signature if secret is configured)
+  app.post('/api/github/webhook', async (req: RawBodyRequest, res: Response) => {
+    const db = readDb();
+    const gh = db.github || defaultGitHubConfig();
+    const secret = gh.webhookSecret || process.env.GITHUB_WEBHOOK_SECRET || '';
+    const sig = String(req.header('x-hub-signature-256') || '');
+
+    if (secret && !verifyGitHubSignature(req.rawBody, sig, secret)) {
+      res.status(401).json({ error: 'Invalid GitHub webhook signature.' });
+      return;
+    }
+
+    const eventType = String(req.header('x-github-event') || 'push');
+    if (eventType === 'ping') {
+      res.json({ ok: true, status: 'Webhook ping verified.' });
+      return;
+    }
+
+    const payload = req.body || {};
+    const targetBranch = gh.branch || 'main';
+    const ref = String(payload.ref || '');
+    if (ref && ref !== `refs/heads/${targetBranch}`) {
+      res.json({ ok: true, skipped: true, reason: `Ignored push to ${ref} (watching ${targetBranch}).` });
+      return;
+    }
+
+    const commitMsg = String(payload.head_commit?.message || payload.pusher?.name || 'GitHub push');
+    const result = await runGitHubSync(targetBranch, commitMsg);
+    res.status(result.ok ? 200 : 500).json({ ok: result.ok, status: result.status });
   });
 
   app.use('/api', (_req: Request, res: Response) => {

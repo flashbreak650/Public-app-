@@ -189,6 +189,15 @@ button {
   display: grid;
   place-items: center;
   font-weight: 800;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .mobile-menu,
@@ -450,23 +459,6 @@ button {
   font-size: 8px;
 }
 
-.sparkle {
-  position: absolute;
-  color: #35bf91;
-  font-size: 28px;
-  user-select: none;
-}
-
-.sparkle-a {
-  top: 10px;
-  left: 50px;
-}
-
-.sparkle-b {
-  right: 10px;
-  bottom: 10px;
-}
-
 .stats-strip {
   display: flex;
   justify-content: center;
@@ -696,6 +688,7 @@ button {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   border-top: 1px solid #f0f2f6;
   margin-top: 14px;
   padding-top: 12px;
@@ -703,8 +696,32 @@ button {
   font-size: 10px;
 }
 
-.card-meta span:last-child {
+.card-dev {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: #07875f;
+  flex-shrink: 0;
+}
+
+.card-downloads {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #07875f;
+  background: #eaf8f1;
+  padding: 3px 7px;
+  border-radius: 99px;
+  font-size: 10px;
 }
 
 .loading,
@@ -1400,6 +1417,10 @@ footer {
 
 .footer-brand {
   font-size: 17px;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .footer-brand small {
@@ -1493,9 +1514,9 @@ footer {
 
 .admin-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin: 28px 0;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin: 24px 0 20px;
 }
 
 .admin-stats > div,
@@ -1503,19 +1524,99 @@ footer {
   background: #fff;
   border: 1px solid #dcefe7;
   border-radius: 16px;
-  padding: 20px;
+  padding: 18px;
 }
 
 .admin-stats b {
   display: block;
   color: #079b70;
-  font-size: 28px;
+  font-size: 26px;
   font-variant-numeric: tabular-nums;
 }
 
 .admin-stats span {
   color: #718096;
   font-size: 12px;
+}
+
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.admin-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #dcefe7;
+  background: #fff;
+  color: #35435a;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  transition: all 0.15s ease;
+}
+
+.admin-tab-btn.active {
+  background: #079b70;
+  border-color: #079b70;
+  color: #fff;
+}
+
+.admin-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.admin-search-input {
+  flex: 1;
+  min-width: 210px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #dcefe7;
+  background: #f8fdfb;
+  border-radius: 10px;
+  padding: 9px 12px;
+  color: #6b7b90;
+}
+
+.admin-search-input input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 13px;
+  color: #1d2a40;
+}
+
+.admin-filter-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-filter-btn {
+  border: 1px solid #dcefe7;
+  background: #f8fdfb;
+  color: #39475e;
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.admin-filter-btn.active {
+  background: #e2f7ee;
+  border-color: #7bd6b3;
+  color: #07875f;
 }
 
 .admin-panel {
@@ -1533,6 +1634,11 @@ footer {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-bottom: 12px;
+}
+
+.admin-heading h2 {
+  margin: 0;
 }
 
 .admin-row {
@@ -1544,11 +1650,38 @@ footer {
   border-top: 1px solid #edf0f5;
 }
 
+.admin-row-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-app-thumb {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: #edfaf3;
+  border: 1px solid #dcefe7;
+  color: #079b70;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.admin-app-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .admin-row-info {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .admin-row-info b {
@@ -1573,8 +1706,14 @@ footer {
 .admin-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   flex-shrink: 0;
+}
+
+.admin-actions .secondary-btn {
+  padding: 9px 12px;
+  font-size: 12px;
 }
 
 .danger-btn {
@@ -1582,7 +1721,7 @@ footer {
   background: #fff6f6;
   color: #c43c3c;
   border-radius: 10px;
-  padding: 10px 13px;
+  padding: 9px 12px;
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
@@ -1593,6 +1732,160 @@ footer {
   color: #b42318;
   background: #fff3f1;
   border-radius: 12px;
+}
+
+.admin-gate-card {
+  background: #fff;
+  border: 1px solid #dcefe7;
+  border-radius: 18px;
+  padding: 28px;
+  max-width: 480px;
+  margin: 24px auto;
+}
+
+.admin-gate-card h2 {
+  margin: 8px 0 6px;
+  font-family: "Manrope", sans-serif;
+  font-size: 22px;
+  color: #15213a;
+}
+
+.admin-gate-card p {
+  margin: 0 0 18px;
+  color: #69768c;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.admin-gate-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.admin-gate-card label,
+.github-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #35435a;
+}
+
+.admin-gate-card input,
+.github-form input {
+  width: 100%;
+  border: 1px solid #dcefe7;
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-size: 13px;
+  color: #1d2a40;
+  outline: none;
+}
+
+.github-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.webhook-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #f3fbf7;
+  border: 1px solid #cdeedd;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.webhook-copy-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #0e5842;
+}
+
+.github-secret-row {
+  display: flex;
+  gap: 8px;
+}
+
+.github-secret-row input {
+  flex: 1;
+}
+
+.github-status-box {
+  background: #f7fbf9;
+  border: 1px solid #dcefe7;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #35435a;
+}
+
+.github-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lang-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #cdeedd;
+  background: #fff;
+  color: #07875f;
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lang-toggle-btn:hover {
+  background: #edfaf3;
+}
+
+.footer-links {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+.footer-admin-link {
+  border: 0;
+  background: transparent;
+  color: #07875f;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.confirm-actions button {
+  flex: 1;
+  padding: 11px 14px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .auth-backdrop {
@@ -1675,6 +1968,34 @@ footer {
 .auth-modal input:focus {
   border-color: #72cda8;
   box-shadow: 0 0 0 3px #0ca87912;
+}
+
+.google-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  background: #fff;
+  color: #17243a;
+  border: 1px solid #cfe7dc;
+  border-radius: 12px;
+  padding: 13px 18px;
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(10, 42, 33, 0.06);
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.google-btn:hover:not(:disabled) {
+  border-color: #079b70;
+  background: #f3fbf7;
+  transform: translateY(-1px);
+}
+
+.google-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 @media (max-width: 760px) {
@@ -1925,7 +2246,8 @@ footer {
     margin: 0;
   }
 
-  .footer-inner > span {
+  .footer-inner > span,
+  .footer-links {
     margin-left: auto;
   }
 
@@ -1948,6 +2270,10 @@ footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .admin-stats > div:last-child {
+    grid-column: span 2;
+  }
+
   .admin-row {
     align-items: flex-start;
     flex-direction: column;
@@ -1955,14 +2281,23 @@ footer {
 
   .admin-actions {
     width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
   }
 
   .admin-actions button {
-    flex: 1;
+    width: 100%;
+    justify-content: center;
+    padding: 9px 6px;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .admin-heading {
-    align-items: flex-start;
+    align-items: center;
   }
 }
 
@@ -2205,12 +2540,40 @@ footer {
     max-width: 600px;
   }
 
+  .nav-wrap {
+    gap: 8px;
+  }
+
+  .nav-actions {
+    gap: 6px;
+  }
+
+  .lang-toggle-btn {
+    padding: 7px 9px;
+    font-size: 11px;
+  }
+
+  .sign-button {
+    padding: 8px 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .mobile-menu {
+    width: 35px;
+    height: 35px;
+    flex-shrink: 0;
+  }
+
   .publish-form input,
   .publish-form textarea,
   .publish-form select,
   .review-form textarea,
   .search-box input,
-  .auth-modal input {
+  .auth-modal input,
+  .admin-gate-card input,
+  .github-form input,
+  .admin-search-input input {
     font-size: 16px;
   }
 
@@ -2250,6 +2613,30 @@ footer {
 }
 
 @media (max-width: 440px) {
+  .brand {
+    font-size: 17px;
+    gap: 7px;
+  }
+
+  .brand-mark {
+    width: 33px;
+    height: 33px;
+    border-radius: 10px;
+  }
+
+  .brand small {
+    font-size: 7px;
+    letter-spacing: 1px;
+  }
+
+  .profile-name {
+    display: none;
+  }
+
+  .profile-chip {
+    padding: 4px;
+  }
+
   .hero {
     padding: 24px 18px 16px;
   }
@@ -2280,6 +2667,10 @@ footer {
 
   .form-two {
     grid-template-columns: 1fr;
+  }
+
+  .github-secret-row {
+    flex-direction: column;
   }
 
   .lightbox-nav {

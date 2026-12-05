@@ -22,5 +22,13 @@
       "createdAt": "2026-12-05T19:12:40.428Z"
     }
   ],
-  "reviews": []
+  "reviews": [],
+  "github": {
+    "repoUrl": "",
+    "branch": "main",
+    "webhookSecret": "",
+    "lastSyncAt": "2026-12-05T23:25:16.520Z",
+    "lastSyncStatus": "Push logged. Note: This container has no .git checkout attached — use .github/workflows/deploy.yml or run from a Git-cloned Node host (VPS / Render / Railway) to pull code automatically.",
+    "lastCommitMessage": "feat: test push"
+  }
 }
