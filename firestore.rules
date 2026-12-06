@@ -122,6 +122,25 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidApkChunk(data, appId) {
+      return data.keys().hasAll(['appId', 'index', 'totalChunks', 'data', 'createdAt'])
+        && data.keys().hasOnly(['appId', 'index', 'totalChunks', 'data', 'createdAt'])
+        && data.appId is string
+        && data.appId == appId
+        && isValidId(data.appId)
+        && data.index is int
+        && data.index >= 0
+        && data.index < 120
+        && data.totalChunks is int
+        && data.totalChunks >= 1
+        && data.totalChunks <= 120
+        && data.index < data.totalChunks
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 980000
+        && data.createdAt is timestamp;
+    }
+
     function isValidReview(data, appId, reviewId) {
       return data.keys().hasAll(['id', 'appId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
         && data.keys().hasOnly(['id', 'appId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
@@ -253,6 +272,38 @@ service cloud.firestore {
         allow delete: if isValidId(appId)
           && isValidId(shotId)
           && isVerified()
+          && (
+            get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+      }
+
+      match /apkChunks/{chunkId} {
+        allow get: if isValidId(appId) && isValidId(chunkId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isOwner(get(/databases/$(database)/documents/apps/$(appId)).data.ownerId) ||
+          isAdmin()
+        );
+        allow list: if isValidId(appId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isOwner(get(/databases/$(database)/documents/apps/$(appId)).data.ownerId) ||
+          isAdmin()
+        );
+        allow create: if isValidId(appId)
+          && isValidId(chunkId)
+          && isVerified()
+          && isValidApkChunk(incoming(), appId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/apps/$(appId))
+          && (
+            get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow update: if false;
+        allow delete: if isValidId(appId)
+          && isValidId(chunkId)
+          && isVerified()
+          && exists(/databases/$(database)/documents/apps/$(appId))
           && (
             get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid ||
             isAdmin()

@@ -245,6 +245,107 @@ async function fetchPublicAppMetaFromFirestore(appId: string): Promise<ShareMeta
   }
 }
 
+interface RestoreApkResult {
+  ok: boolean;
+  externalUrl?: string;
+  fileName?: string;
+}
+
+const restoringApkCache = new Map<string, Promise<RestoreApkResult>>();
+
+function extractAppIdFromStoredName(storedName: string): string {
+  const match = storedName.match(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-/i);
+  return match ? match[1] : '';
+}
+
+async function restoreApkFromFirestore(appId: string, destFilePath: string): Promise<RestoreApkResult> {
+  if (!firebaseCfg.projectId || !firebaseCfg.apiKey || !/^[a-zA-Z0-9_-]+$/.test(appId)) {
+    return { ok: false };
+  }
+  const dbId = firebaseCfg.firestoreDatabaseId || '(default)';
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseCfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/apps/${encodeURIComponent(appId)}`;
+
+  try {
+    const appRes = await fetch(`${baseUrl}?key=${encodeURIComponent(firebaseCfg.apiKey)}`);
+    if (!appRes.ok) return { ok: false };
+    const appDoc = (await appRes.json()) as {
+      fields?: Record<string, { stringValue?: string }>;
+    };
+    const appFields = appDoc.fields;
+    if (!appFields || appFields.status?.stringValue !== 'public') {
+      return { ok: false };
+    }
+
+    const remotePath = appFields.downloadPath?.stringValue || '';
+    const fileName = appFields.fileName?.stringValue || '';
+    if (/^https?:\/\//i.test(remotePath)) {
+      return { ok: false, externalUrl: remotePath, fileName };
+    }
+
+    const parsedChunks: { index: number; totalChunks: number; data: string }[] = [];
+    let pageToken = '';
+    for (let page = 0; page < 25; page++) {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const chunksRes = await fetch(
+        `${baseUrl}/apkChunks?pageSize=8${pageParam}&key=${encodeURIComponent(firebaseCfg.apiKey)}`
+      );
+      if (!chunksRes.ok) break;
+      const payload = (await chunksRes.json()) as {
+        documents?: Array<{
+          fields?: Record<string, { stringValue?: string; integerValue?: string }>;
+        }>;
+        nextPageToken?: string;
+      };
+      for (const d of payload.documents || []) {
+        const f = d.fields;
+        if (!f) continue;
+        const index = Number(f.index?.integerValue ?? -1);
+        const totalChunks = Number(f.totalChunks?.integerValue ?? 0);
+        const data = f.data?.stringValue || '';
+        if (index >= 0 && totalChunks >= 1 && data) {
+          parsedChunks.push({ index, totalChunks, data });
+        }
+      }
+      if (!payload.nextPageToken) break;
+      pageToken = payload.nextPageToken;
+    }
+
+    if (!parsedChunks.length) return { ok: false, fileName };
+    parsedChunks.sort((a, b) => a.index - b.index);
+    const expectedTotal = parsedChunks[0].totalChunks;
+    if (parsedChunks.length < expectedTotal) {
+      return { ok: false, fileName };
+    }
+
+    const buffers = parsedChunks.map((part) => Buffer.from(part.data, 'base64'));
+    const combined = Buffer.concat(buffers);
+
+    ensureDirectories();
+    const tmpPath = `${destFilePath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmpPath, combined);
+    fs.renameSync(tmpPath, destFilePath);
+
+    return { ok: true, fileName };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function ensureApkCached(appId: string, destFilePath: string): Promise<RestoreApkResult> {
+  if (fs.existsSync(destFilePath)) {
+    return Promise.resolve({ ok: true });
+  }
+  const cacheKey = `${appId}:${destFilePath}`;
+  const existing = restoringApkCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = restoreApkFromFirestore(appId, destFilePath).finally(() => {
+    restoringApkCache.delete(cacheKey);
+  });
+  restoringApkCache.set(cacheKey, task);
+  return task;
+}
+
 function injectAppMetaTags(html: string, app: ShareMetaApp, origin: string): string {
   const title = escapeHtml(`${app.name} (v${app.version}) — AppNest`);
   const description = escapeHtml(app.description.replace(/\s+/g, ' ').slice(0, 160));
@@ -520,14 +621,50 @@ async function startServer() {
     }
   });
 
-  // Direct APK streaming by stored filename (independent of db.json)
-  app.get('/api/apk/:storedFileName', (req: Request, res: Response) => {
+  // Warm disk cache from Firestore APK chunks in the background
+  app.post('/api/apps/warm-cache', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const appId = String(req.body?.appId || '').trim();
+    const storedFileName = path.basename(String(req.body?.storedFileName || '').trim());
+    if (!/^[a-zA-Z0-9_-]+$/.test(appId) || !storedFileName || storedFileName.includes('..')) {
+      res.status(400).json({ error: 'Invalid cache parameters.' });
+      return;
+    }
+    const destPath = path.join(APKS_DIR, storedFileName);
+    ensureApkCached(appId, destPath).catch(() => {});
+    res.json({ ok: true });
+  });
+
+  // Direct APK streaming by stored filename (with automatic Firestore restore after Render restart)
+  app.get('/api/apk/:storedFileName', async (req: Request, res: Response) => {
     const safeStored = path.basename(String(req.params.storedFileName || ''));
     if (!safeStored || safeStored.includes('..')) {
       res.status(400).json({ error: 'Invalid file name.' });
       return;
     }
     const filePath = path.join(APKS_DIR, safeStored);
+    let restoredName = '';
+
+    if (!fs.existsSync(filePath)) {
+      const queryAppId = typeof req.query.appId === 'string' ? req.query.appId.trim() : '';
+      const appId = /^[a-zA-Z0-9_-]+$/.test(queryAppId)
+        ? queryAppId
+        : extractAppIdFromStoredName(safeStored);
+
+      if (appId) {
+        const result = await ensureApkCached(appId, filePath);
+        if (result.externalUrl) {
+          res.redirect(302, result.externalUrl);
+          return;
+        }
+        restoredName = result.fileName || '';
+      }
+    }
+
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ error: 'APK ফাইলটি সার্ভারে পাওয়া যায়নি।' });
       return;
@@ -536,6 +673,8 @@ async function startServer() {
     const requestedName =
       typeof req.query.name === 'string' && req.query.name.trim()
         ? sanitizeFileName(req.query.name.trim())
+        : restoredName
+        ? sanitizeFileName(restoredName)
         : sanitizeFileName(safeStored);
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Length', String(stat.size));
@@ -593,31 +732,56 @@ async function startServer() {
     res.json({ url: `/api/apps/${found.id}/download`, fileName: found.fileName || `${found.name}.apk` });
   });
 
-  // Actual APK file download with Content-Length + download counter
-  app.get('/api/apps/:id/download', (req: Request, res: Response) => {
+  // Actual APK file download with Content-Length + Firestore fallback + download counter
+  app.get('/api/apps/:id/download', async (req: Request, res: Response) => {
+    const rawId = String(req.params.id || '').trim();
+    const safeAppId = /^[a-zA-Z0-9_-]+$/.test(rawId) ? rawId : '';
     const db = readDb();
-    const idx = db.apps.findIndex((item) => item.id === req.params.id);
+    const idx = db.apps.findIndex((item) => item.id === rawId);
     const found = idx >= 0 ? db.apps[idx] : undefined;
-    if (!found || !found.apkPath || !fs.existsSync(found.apkPath)) {
+
+    let servePath = found?.apkPath && fs.existsSync(found.apkPath) ? found.apkPath : '';
+    let serveFileName = found?.fileName || (found?.name ? `${found.name}.apk` : 'app.apk');
+
+    if (!servePath && safeAppId) {
+      const cachedPath = path.join(APKS_DIR, `${safeAppId}-cached.apk`);
+      const restored = await ensureApkCached(safeAppId, cachedPath);
+      if (restored.externalUrl) {
+        res.redirect(302, restored.externalUrl);
+        return;
+      }
+      if (fs.existsSync(cachedPath)) {
+        servePath = cachedPath;
+        if (restored.fileName) {
+          serveFileName = restored.fileName;
+        }
+      }
+    }
+
+    if (!servePath || !fs.existsSync(servePath)) {
       res.status(404).json({ error: 'APK ফাইলটি সার্ভারে পাওয়া যায়নি।' });
       return;
     }
 
-    if (req.method !== 'HEAD') {
+    if (req.method !== 'HEAD' && found && idx >= 0) {
       db.apps[idx] = { ...found, downloads: (found.downloads || 0) + 1 };
       writeDb(db);
     }
 
-    const stat = fs.statSync(found.apkPath);
+    const stat = fs.statSync(servePath);
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Length', String(stat.size));
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${sanitizeFileName(found.fileName || `${found.name}.apk`)}"`
+      `attachment; filename="${sanitizeFileName(serveFileName)}"`
     );
-    fs.createReadStream(found.apkPath).pipe(res);
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    fs.createReadStream(servePath).pipe(res);
   });
 
   // App reviews

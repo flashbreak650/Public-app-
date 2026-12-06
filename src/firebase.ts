@@ -118,6 +118,27 @@ function generateSafeId(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const FIRESTORE_APK_CHUNK_SIZE = 700 * 1024;
+const MAX_FIRESTORE_APK_CHUNKS = 120;
+
+function uint8ToBase64Chunk(bytes: Uint8Array): string {
+  const SLICE = 0x4000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += SLICE) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + SLICE)));
+  }
+  return btoa(parts.join(''));
+}
+
+function base64ToUint8Chunk(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
 function docToAppItem(id: string, data: Record<string, unknown>, screenshots: string[] = []): AppItem {
   return {
     id,
@@ -396,12 +417,106 @@ export async function incrementAppDownloadInFirestore(appId: string): Promise<vo
   }
 }
 
+export async function uploadApkChunksToFirestore(
+  appId: string,
+  bytes: Uint8Array,
+  onProgress?: (percent: number) => void
+): Promise<void> {
+  const path = `apps/${appId}/apkChunks`;
+  const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / FIRESTORE_APK_CHUNK_SIZE));
+  if (totalChunks > MAX_FIRESTORE_APK_CHUNKS) {
+    throw new Error('APK ফাইলটি সর্বোচ্চ ৮০ MB-এর মধ্যে হতে হবে।');
+  }
+
+  try {
+    // Clean any previous chunks before uploading updated APK
+    const existingSnap = await getDocs(query(collection(db, 'apps', appId, 'apkChunks'), limit(150)));
+    for (let i = 0; i < existingSnap.docs.length; i += 6) {
+      await Promise.all(existingSnap.docs.slice(i, i + 6).map((d) => deleteDoc(d.ref)));
+    }
+
+    let completed = 0;
+    const CONCURRENCY = 4;
+    for (let start = 0; start < totalChunks; start += CONCURRENCY) {
+      const batchIndices: number[] = [];
+      for (let idx = start; idx < Math.min(totalChunks, start + CONCURRENCY); idx++) {
+        batchIndices.push(idx);
+      }
+      await Promise.all(
+        batchIndices.map(async (idx) => {
+          const slice = bytes.subarray(
+            idx * FIRESTORE_APK_CHUNK_SIZE,
+            Math.min((idx + 1) * FIRESTORE_APK_CHUNK_SIZE, bytes.byteLength)
+          );
+          const data = uint8ToBase64Chunk(slice);
+          await setDoc(doc(db, 'apps', appId, 'apkChunks', `chunk-${idx}`), {
+            appId,
+            index: idx,
+            totalChunks,
+            data,
+            createdAt: serverTimestamp(),
+          });
+          completed += 1;
+          onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)));
+        })
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function downloadApkFromFirestoreClient(
+  appId: string,
+  onProgress?: (receivedBytes: number, totalBytes: number) => void
+): Promise<Uint8Array | null> {
+  const path = `apps/${appId}/apkChunks`;
+  try {
+    const snap = await getDocs(query(collection(db, 'apps', appId, 'apkChunks'), limit(150)));
+    if (snap.empty) return null;
+
+    const chunks = snap.docs
+      .map((d) => d.data() as { index?: number; totalChunks?: number; data?: string })
+      .filter((c) => typeof c.index === 'number' && typeof c.data === 'string' && c.data.length > 0)
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+
+    if (!chunks.length) return null;
+    const expectedTotal = chunks[0].totalChunks ?? chunks.length;
+    if (chunks.length < expectedTotal) return null;
+
+    const decodedParts: Uint8Array[] = [];
+    let totalLen = 0;
+    const approxTotal = chunks.length * FIRESTORE_APK_CHUNK_SIZE;
+    for (const part of chunks) {
+      const decoded = base64ToUint8Chunk(part.data || '');
+      decodedParts.push(decoded);
+      totalLen += decoded.byteLength;
+      onProgress?.(totalLen, Math.max(totalLen, approxTotal));
+    }
+
+    const merged = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const part of decodedParts) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    onProgress?.(totalLen, totalLen);
+    return merged;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export async function deleteAppFromFirestore(appId: string): Promise<void> {
   const path = `apps/${appId}`;
   try {
     const shotSnap = await getDocs(query(collection(db, 'apps', appId, 'screenshots'), limit(20)));
     for (const d of shotSnap.docs) {
       await deleteDoc(d.ref);
+    }
+    const chunkSnap = await getDocs(query(collection(db, 'apps', appId, 'apkChunks'), limit(150)));
+    for (let i = 0; i < chunkSnap.docs.length; i += 6) {
+      await Promise.all(chunkSnap.docs.slice(i, i + 6).map((d) => deleteDoc(d.ref)));
     }
     const revSnap = await getDocs(query(collection(db, 'apps', appId, 'reviews'), limit(200)));
     for (const d of revSnap.docs) {

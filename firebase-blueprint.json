@@ -131,6 +131,24 @@
       },
       "required": ["appId", "index", "dataUrl", "createdAt"]
     },
+    "AppApkChunk": {
+      "title": "AppApkChunk",
+      "description": "Base64-encoded binary chunk of an APK file stored persistently in Firestore",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 980000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "index", "totalChunks", "data", "createdAt"]
+    },
     "AppReview": {
       "title": "AppReview",
       "description": "User review and rating on a published app",
@@ -190,6 +208,10 @@
     "/apps/{appId}/screenshots/{shotId}": {
       "schema": { "$ref": "#/entities/AppScreenshot" },
       "description": "Compressed screenshot images scoped to a parent app."
+    },
+    "/apps/{appId}/apkChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AppApkChunk" },
+      "description": "Persistent APK binary chunks scoped to a parent app so downloads never expire across ephemeral server restarts."
     },
     "/apps/{appId}/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/AppReview" },

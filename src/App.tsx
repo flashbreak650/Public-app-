@@ -40,6 +40,7 @@ import {
   createReviewInFirestore,
   deleteAppFromFirestore,
   deleteReviewFromFirestore,
+  downloadApkFromFirestoreClient,
   fetchAdminDataFromFirestore,
   fetchAppByIdFromFirestore,
   fetchMyAppsFromFirestore,
@@ -52,6 +53,7 @@ import {
   signOutGoogle,
   subscribeToAuth,
   updateAppInFirestore,
+  uploadApkChunksToFirestore,
 } from './firebase';
 import { COPY, getStoredLang, Lang, setStoredLang, translateCategory } from './i18n';
 import { AdminOverview, AppItem, CATEGORIES, GitHubSyncConfig, PublishFormState, ReviewItem, UserSession } from './types';
@@ -79,7 +81,6 @@ function GoogleLogoIcon() {
   );
 }
 
-const CHUNK_SIZE = 1024 * 1024;
 const MAX_APK_BYTES = 80 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_SCREENSHOTS = 8;
@@ -107,6 +108,10 @@ function uint8ToBase64(bytes: Uint8Array): string {
     parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
   }
   return btoa(parts.join(''));
+}
+
+function sanitizeClientFileName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100) || 'app.apk';
 }
 
 async function readFileBytesSafely(file: File): Promise<Uint8Array> {
@@ -844,52 +849,15 @@ export default function App() {
       }
       setUploadProgress(20);
 
-      let resolvedDownloadPath = externalApkUrl;
-      let resolvedFileName = apkData?.name || `${form.name.trim().replace(/\s+/g, '_')}.apk`;
-      let resolvedFileSize = apkData?.size || 0;
-
-      if (apkData) {
-        const totalChunks = Math.max(1, Math.ceil(apkData.bytes.byteLength / CHUNK_SIZE));
-        for (let i = 0; i < totalChunks; i++) {
-          const slice = apkData.bytes.subarray(
-            i * CHUNK_SIZE,
-            Math.min((i + 1) * CHUNK_SIZE, apkData.bytes.byteLength)
-          );
-          const content = uint8ToBase64(slice);
-          await apiPost('/api/apps/upload-chunk', {
-            uploadId,
-            index: i,
-            totalChunks,
-            content,
-          });
-          setUploadProgress(20 + Math.round(((i + 1) / totalChunks) * 65));
-        }
-
-        const res = await apiPost<{ app: AppItem; downloadPath?: string }>('/api/apps/finalize-upload', {
-          uploadId,
-          totalChunks,
-          fileName: apkData.name,
-          fileSize: apkData.size,
-          name: form.name,
-          description: form.description,
-          category: form.category,
-          version: form.version,
-          size: form.size,
-          iconPath: '',
-          screenshotPaths: [],
-          developer: form.developer || activeUser.name,
-          packageName: form.packageName,
-          minSdk: form.minSdk,
-        });
-
-        resolvedFileName = res.app.fileName || resolvedFileName;
-        resolvedFileSize = res.app.fileSize || resolvedFileSize;
-        if (!hasExternalApkUrl) {
-          resolvedDownloadPath = res.downloadPath || res.app.downloadPath || `/api/apps/${res.app.id}/download`;
-        }
-      }
-
-      setUploadProgress(92);
+      const safeFileName = sanitizeClientFileName(
+        apkData?.name || `${form.name.trim().replace(/\s+/g, '_')}.apk`
+      );
+      const storedFileName = `${uploadId}-${safeFileName}`;
+      const resolvedFileName = safeFileName;
+      const resolvedFileSize = apkData?.size || 0;
+      const resolvedDownloadPath = hasExternalApkUrl
+        ? externalApkUrl
+        : `/api/apk/${encodeURIComponent(storedFileName)}`;
 
       const createdApp = await createAppInFirestore({
         id: uploadId,
@@ -909,6 +877,22 @@ export default function App() {
         ownerId: auth.currentUser.uid,
         ownerName: activeUser.name,
       });
+
+      if (apkData) {
+        try {
+          await uploadApkChunksToFirestore(createdApp.id, apkData.bytes, (pct) => {
+            setUploadProgress(22 + Math.round(pct * 0.72));
+          });
+        } catch (uploadErr) {
+          await deleteAppFromFirestore(createdApp.id).catch(() => {});
+          throw uploadErr;
+        }
+        setUploadProgress(96);
+        apiPost('/api/apps/warm-cache', {
+          appId: createdApp.id,
+          storedFileName,
+        }).catch(() => {});
+      }
 
       setUploadProgress(100);
       setApps((prev) => [createdApp, ...prev]);
@@ -985,46 +969,66 @@ export default function App() {
     setDownloadTotalBytes(app.fileSize || 0);
 
     try {
-      const urlWithQuery = downloadUrl.includes('?')
-        ? downloadUrl
-        : `${downloadUrl}?name=${encodeURIComponent(fileName)}`;
-      const response = await fetch(urlWithQuery, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(
-          lang === 'bn'
-            ? 'APK ফাইলটি সার্ভারে পাওয়া যায়নি। Admin থেকে পুনরায় APK বা ডাইরেক্ট লিংক যোগ করুন।'
-            : 'APK file not found on server. Please re-upload or set a direct APK URL.'
-        );
-      }
+      const sep = downloadUrl.includes('?') ? '&' : '?';
+      const urlWithQuery = `${downloadUrl}${sep}name=${encodeURIComponent(fileName)}&appId=${encodeURIComponent(app.id)}`;
+      let blob: Blob | null = null;
 
-      const contentLength = Number(response.headers.get('Content-Length') || 0);
-      const total = contentLength || app.fileSize || 0;
-      setDownloadTotalBytes(total);
+      try {
+        const response = await fetch(urlWithQuery, { signal: controller.signal });
+        if (response.ok) {
+          const contentLength = Number(response.headers.get('Content-Length') || 0);
+          const total = contentLength || app.fileSize || 0;
+          setDownloadTotalBytes(total);
 
-      const reader = response.body?.getReader();
-      let blob: Blob;
-
-      if (reader) {
-        const chunks: BlobPart[] = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            setDownloadedBytes(received);
-            if (total > 0) {
-              setDownloadPercent(Math.min(99, Math.round((received / total) * 100)));
-            } else {
-              setDownloadPercent((prev) => Math.min(95, prev + 8));
+          const reader = response.body?.getReader();
+          if (reader) {
+            const chunks: BlobPart[] = [];
+            let received = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                chunks.push(value);
+                received += value.byteLength;
+                setDownloadedBytes(received);
+                if (total > 0) {
+                  setDownloadPercent(Math.min(99, Math.round((received / total) * 100)));
+                } else {
+                  setDownloadPercent((prev) => Math.min(95, prev + 8));
+                }
+              }
             }
+            blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+          } else {
+            blob = await response.blob();
+            setDownloadedBytes(blob.size);
           }
         }
-        blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
-      } else {
-        blob = await response.blob();
-        setDownloadedBytes(blob.size);
+      } catch (fetchErr) {
+        if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+          throw fetchErr;
+        }
+      }
+
+      if (!blob) {
+        const fallbackBytes = await downloadApkFromFirestoreClient(app.id, (received, total) => {
+          setDownloadedBytes(received);
+          setDownloadTotalBytes(total);
+          if (total > 0) {
+            setDownloadPercent(Math.min(99, Math.round((received / total) * 100)));
+          }
+        });
+        if (fallbackBytes) {
+          blob = new Blob([fallbackBytes.slice().buffer], { type: 'application/vnd.android.package-archive' });
+        }
+      }
+
+      if (!blob) {
+        throw new Error(
+          lang === 'bn'
+            ? 'APK ফাইলটি পাওয়া যায়নি। Admin থেকে শেষ একবার নতুন APK ফাইল আপলোড বা ডাইরেক্ট লিংক সেভ করুন।'
+            : 'APK file not found. Please upload the APK once more in Admin or set a direct APK URL.'
+        );
       }
 
       setDownloadPercent(100);
@@ -1152,54 +1156,25 @@ export default function App() {
           );
         }
 
-        setEditUploadProgress(8);
-        const uploadId =
-          typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID === 'function'
-            ? window.crypto.randomUUID()
-            : `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        setEditUploadProgress(6);
+        const safeFileName = sanitizeClientFileName(editApkData.name);
+        const storedFileName = `${editingApp.id}-${Date.now()}-${safeFileName}`;
 
-        const totalChunks = Math.max(1, Math.ceil(editApkData.bytes.byteLength / CHUNK_SIZE));
-        for (let i = 0; i < totalChunks; i++) {
-          const slice = editApkData.bytes.subarray(
-            i * CHUNK_SIZE,
-            Math.min((i + 1) * CHUNK_SIZE, editApkData.bytes.byteLength)
-          );
-          const content = uint8ToBase64(slice);
-          await apiPost('/api/apps/upload-chunk', {
-            uploadId,
-            index: i,
-            totalChunks,
-            content,
-          });
-          setEditUploadProgress(8 + Math.round(((i + 1) / totalChunks) * 82));
-        }
-
-        setEditUploadProgress(94);
-        const res = await apiPost<{ app: AppItem; downloadPath?: string }>('/api/apps/finalize-upload', {
-          uploadId,
-          totalChunks,
-          fileName: editApkData.name,
-          fileSize: editApkData.size,
-          name: editingApp.name,
-          description: editingApp.description,
-          category: editingApp.category,
-          version: editingApp.version,
-          size: editingApp.size || formatBytes(editApkData.size),
-          iconPath: '',
-          screenshotPaths: [],
-          developer: editingApp.developer,
-          packageName: editingApp.packageName,
-          minSdk: editingApp.minSdk,
+        await uploadApkChunksToFirestore(editingApp.id, editApkData.bytes, (pct) => {
+          setEditUploadProgress(6 + Math.round(pct * 0.88));
         });
 
-        resolvedFileName = res.app.fileName || editApkData.name;
-        resolvedFileSize = res.app.fileSize || editApkData.size;
-        resolvedSize = res.app.size || formatBytes(editApkData.size);
-        resolvedDownloadPath =
-          res.downloadPath ||
-          res.app.downloadPath ||
-          `/api/apk/${encodeURIComponent(resolvedFileName)}`;
-        setEditUploadProgress(98);
+        resolvedFileName = safeFileName;
+        resolvedFileSize = editApkData.size;
+        resolvedSize = formatBytes(editApkData.size);
+        resolvedDownloadPath = `/api/apk/${encodeURIComponent(storedFileName)}`;
+        setEditUploadProgress(96);
+
+        apiPost('/api/apps/warm-cache', {
+          appId: editingApp.id,
+          storedFileName,
+        }).catch(() => {});
+        setEditUploadProgress(99);
       }
 
       const updatedPayload: AppItem = {
@@ -1676,7 +1651,7 @@ export default function App() {
 
               {editApkData && (
                 <p className="signin-hint" style={{ textAlign: 'left', margin: '-8px 0 12px', color: '#07875f' }}>
-                  ✓ {editApkData.name} ({formatBytes(editApkData.size)}) — সেভ করলে সার্ভারে আপলোড হবে
+                  ✓ {editApkData.name} ({formatBytes(editApkData.size)}) — সেভ করলে স্থায়ী ক্লাউড স্টোরেজে সেভ হবে
                 </p>
               )}
 
@@ -1684,15 +1659,15 @@ export default function App() {
                 <ShieldCheck size={16} />
                 <span>
                   {lang === 'bn'
-                    ? 'টিপস: Render ফ্রি সার্ভারে যেকোনো নতুন আপডেটের পরও আজীবন ডাউনলোড চালু রাখতে GitHub Releases বা Google Drive-এর ডাইরেক্ট APK লিংক বসানো সবচেয়ে স্থায়ী সমাধান।'
-                    : 'Tip: For permanent downloads that never reset when Render restarts, paste a direct APK URL from GitHub Releases or Google Drive.'}
+                    ? 'স্থায়ী স্টোরেজ: এখন থেকে APK ফাইল সরাসরি ক্লাউড ডাটাবেজে সেভ হয়, তাই সার্ভার রিস্টার্ট বা স্লিপ হলেও ফাইল আর কখনো হারাবে না!'
+                    : 'Permanent storage: Uploaded APKs are now saved permanently in cloud storage so downloads never break after server restarts.'}
                 </span>
               </div>
 
               {editSaving && editApkData && (
                 <div className="upload-progress" style={{ margin: '12px 0 16px' }}>
                   <div>
-                    <span>{lang === 'bn' ? 'APK ফাইল সার্ভারে আপলোড হচ্ছে...' : 'Uploading APK to server...'}</span>
+                    <span>{lang === 'bn' ? 'APK ফাইল স্থায়ীভাবে ক্লাউডে সেভ হচ্ছে...' : 'Saving APK to permanent cloud storage...'}</span>
                     <b>{editUploadProgress}%</b>
                   </div>
                   <div className="progress-track">
