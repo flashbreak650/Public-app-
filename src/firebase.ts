@@ -348,6 +348,8 @@ export async function updateAppInFirestore(
     packageName: string;
     minSdk: string;
     downloadPath: string;
+    fileName: string;
+    fileSize: number;
     status: 'public' | 'hidden';
   }>
 ): Promise<void> {
@@ -367,6 +369,12 @@ export async function updateAppInFirestore(
   if (typeof patch.minSdk === 'string') updateBody.minSdk = patch.minSdk.trim().slice(0, 50);
   if (typeof patch.downloadPath === 'string' && patch.downloadPath.trim()) {
     updateBody.downloadPath = patch.downloadPath.trim().slice(0, 1000);
+  }
+  if (typeof patch.fileName === 'string' && patch.fileName.trim()) {
+    updateBody.fileName = patch.fileName.trim().slice(0, 160);
+  }
+  if (typeof patch.fileSize === 'number' && patch.fileSize >= 0) {
+    updateBody.fileSize = Math.round(patch.fileSize);
   }
   if (patch.status === 'public' || patch.status === 'hidden') updateBody.status = patch.status;
 

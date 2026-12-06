@@ -252,6 +252,7 @@ export default function App() {
   const [adminSearch, setAdminSearch] = useState('');
   const [adminFilter, setAdminFilter] = useState<'all' | 'public' | 'hidden'>('all');
   const [editingApp, setEditingApp] = useState<AppItem | null>(null);
+  const [editApkData, setEditApkData] = useState<BufferedFile | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<{
     type: 'app' | 'review';
@@ -1135,26 +1136,95 @@ export default function App() {
     if (!editingApp) return;
     try {
       setEditSaving(true);
+
+      let resolvedDownloadPath = editingApp.downloadPath || '';
+      let resolvedFileName = editingApp.fileName || '';
+      let resolvedFileSize = editingApp.fileSize || 0;
+      let resolvedSize = editingApp.size || '';
+
+      if (editApkData) {
+        const uploadId =
+          typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID === 'function'
+            ? window.crypto.randomUUID()
+            : `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+        const totalChunks = Math.max(1, Math.ceil(editApkData.bytes.byteLength / CHUNK_SIZE));
+        for (let i = 0; i < totalChunks; i++) {
+          const slice = editApkData.bytes.subarray(
+            i * CHUNK_SIZE,
+            Math.min((i + 1) * CHUNK_SIZE, editApkData.bytes.byteLength)
+          );
+          const content = uint8ToBase64(slice);
+          await apiPost('/api/apps/upload-chunk', {
+            uploadId,
+            index: i,
+            totalChunks,
+            content,
+          });
+        }
+
+        const res = await apiPost<{ app: AppItem; downloadPath?: string }>('/api/apps/finalize-upload', {
+          uploadId,
+          totalChunks,
+          fileName: editApkData.name,
+          fileSize: editApkData.size,
+          name: editingApp.name,
+          description: editingApp.description,
+          category: editingApp.category,
+          version: editingApp.version,
+          size: editingApp.size || formatBytes(editApkData.size),
+          iconPath: '',
+          screenshotPaths: [],
+          developer: editingApp.developer,
+          packageName: editingApp.packageName,
+          minSdk: editingApp.minSdk,
+        });
+
+        resolvedFileName = res.app.fileName || editApkData.name;
+        resolvedFileSize = res.app.fileSize || editApkData.size;
+        resolvedSize = res.app.size || formatBytes(editApkData.size);
+        resolvedDownloadPath =
+          res.downloadPath ||
+          res.app.downloadPath ||
+          `/api/apk/${encodeURIComponent(resolvedFileName)}`;
+      }
+
+      const updatedPayload: AppItem = {
+        ...editingApp,
+        downloadPath: resolvedDownloadPath,
+        fileName: resolvedFileName,
+        fileSize: resolvedFileSize,
+        size: resolvedSize,
+      };
+
       await updateAppInFirestore(editingApp.id, {
         name: editingApp.name,
         description: editingApp.description,
         category: editingApp.category,
         version: editingApp.version,
         developer: editingApp.developer,
-        downloadPath: editingApp.downloadPath,
+        downloadPath: resolvedDownloadPath,
+        fileName: resolvedFileName,
+        fileSize: resolvedFileSize,
+        size: resolvedSize,
       });
+
       setAdminData((prev) =>
         prev
           ? {
               ...prev,
-              apps: prev.apps.map((item) => (item.id === editingApp.id ? editingApp : item)),
+              apps: prev.apps.map((item) => (item.id === editingApp.id ? updatedPayload : item)),
             }
           : prev
       );
+      if (selectedApp?.id === editingApp.id) {
+        setSelectedApp(updatedPayload);
+      }
       await loadPublicApps();
       if (user) loadMyApps(user.userId);
       setEditingApp(null);
-      setToast(lang === 'bn' ? 'অ্যাপের তথ্য স্থায়ীভাবে আপডেট হয়েছে।' : 'App details saved.');
+      setEditApkData(null);
+      setToast(lang === 'bn' ? 'অ্যাপের তথ্য ও APK সফলভাবে আপডেট হয়েছে।' : 'App details and APK saved successfully.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Could not save app.');
     } finally {
@@ -1540,19 +1610,6 @@ export default function App() {
                 </select>
               </label>
               <label>
-                {t.categoryLabel}
-                <select
-                  value={editingApp.category}
-                  onChange={(e) => setEditingApp({ ...editingApp, category: e.target.value })}
-                >
-                  {CATEGORIES.slice(1).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {translateCategory(cat, lang)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
                 {t.versionLabel}
                 <input
                   value={editingApp.version}
@@ -1574,8 +1631,57 @@ export default function App() {
                   placeholder={t.apkUrlPh}
                 />
               </label>
+
+              <label>
+                {lang === 'bn' ? 'অথবা নতুন APK ফাইল আপলোড করো' : 'Or upload new APK file'}
+                <input
+                  type="file"
+                  accept=".apk,application/vnd.android.package-archive,application/octet-stream,*/*"
+                  onChange={async (e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (!file) return;
+                    if (!file.name.toLowerCase().endsWith('.apk')) {
+                      setToast(lang === 'bn' ? 'শুধু .apk ফাইল সিলেক্ট করা যাবে।' : 'Please select a .apk file.');
+                      return;
+                    }
+                    try {
+                      const bytes = await readFileBytesSafely(file);
+                      setEditApkData({
+                        name: file.name,
+                        type: 'application/vnd.android.package-archive',
+                        size: bytes.byteLength,
+                        bytes,
+                      });
+                      setToast(lang === 'bn' ? `${file.name} সিলেক্ট হয়েছে!` : `${file.name} selected!`);
+                    } catch (err) {
+                      setToast(err instanceof Error ? err.message : 'Could not read APK.');
+                    }
+                  }}
+                />
+              </label>
+
+              {editApkData && (
+                <p className="signin-hint" style={{ textAlign: 'left', margin: '-8px 0 12px', color: '#07875f' }}>
+                  ✓ {editApkData.name} ({formatBytes(editApkData.size)}) — সেভ করলে সার্ভারে আপলোড হবে
+                </p>
+              )}
+
+              <div className="publish-note" style={{ margin: '8px 0 16px' }}>
+                <ShieldCheck size={16} />
+                <span>
+                  {lang === 'bn'
+                    ? 'টিপস: Render ফ্রি সার্ভারে যেকোনো নতুন আপডেটের পরও আজীবন ডাউনলোড চালু রাখতে GitHub Releases বা Google Drive-এর ডাইরেক্ট APK লিংক বসানো সবচেয়ে স্থায়ী সমাধান।'
+                    : 'Tip: For permanent downloads that never reset when Render restarts, paste a direct APK URL from GitHub Releases or Google Drive.'}
+                </span>
+              </div>
+
               <button type="submit" className="primary-btn submit-btn" disabled={editSaving}>
-                {editSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {t.adminSave}
+                {editSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}{' '}
+                {editSaving
+                  ? lang === 'bn'
+                    ? 'APK আপলোড ও সেভ হচ্ছে...'
+                    : 'Uploading APK & saving...'
+                  : t.adminSave}
               </button>
             </form>
           </div>
