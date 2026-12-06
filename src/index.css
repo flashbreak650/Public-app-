@@ -1178,36 +1178,40 @@ button {
 
 .screenshots {
   display: flex;
-  gap: 12px;
+  gap: 16px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  margin-top: 17px;
-  padding-bottom: 4px;
+  margin-top: 18px;
+  padding-bottom: 8px;
+  scrollbar-width: thin;
 }
 
 .screenshot-thumb-btn {
   border: 1px solid #dcefe7;
-  border-radius: 14px;
+  border-radius: 18px;
   padding: 0;
-  background: #f6fcf9;
+  background: #ffffff;
   overflow: hidden;
+  height: 480px;
+  width: 275px;
   flex-shrink: 0;
   cursor: zoom-in;
+  box-shadow: 0 4px 15px rgba(0,0,0,0.06);
   transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .screenshot-thumb-btn:hover {
   transform: translateY(-2px);
   border-color: #8bd8b8;
-  box-shadow: 0 10px 24px rgba(18, 59, 53, 0.12);
+  box-shadow: 0 10px 24px rgba(18, 59, 53, 0.15);
 }
 
 .screenshot-thumb-btn img {
-  height: 230px;
-  width: auto;
-  max-width: 240px;
+  width: 100%;
+  height: 100%;
   display: block;
   object-fit: cover;
+  background: #ffffff;
 }
 
 .review-count {
@@ -2660,9 +2664,16 @@ footer {
     border-radius: 19px;
   }
 
+  .screenshot-thumb-btn {
+    height: 420px;
+    width: 210px;
+  }
+
   .screenshot-thumb-btn img {
-    height: 190px;
-    max-width: 200px;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
   }
 
   .detail-actions {
@@ -2749,5 +2760,14 @@ footer {
     top: auto;
     bottom: 68px;
     transform: none;
+  }
+
+  .screenshots {
+    gap: 12px;
+  }
+
+  .screenshot-thumb-btn {
+    height: 380px;
+    width: 180px;
   }
 }

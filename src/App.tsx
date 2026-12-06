@@ -275,6 +275,8 @@ export default function App() {
   const [category, setCategory] = useState<string>('All apps');
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingApps, setLoadingApps] = useState(true);
+  const [loadingAppDetail, setLoadingAppDetail] = useState(false);
+  const [appNotFoundId, setAppNotFoundId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [parsingApk, setParsingApk] = useState(false);
@@ -408,6 +410,8 @@ export default function App() {
 
   async function openAdminDashboard() {
     resetDownloadState();
+    setLoadingAppDetail(false);
+    setAppNotFoundId('');
     setSelectedApp(null);
     setView('admin');
     setMobileNavOpen(false);
@@ -426,25 +430,47 @@ export default function App() {
 
     const pathMatch = pathname.match(/^\/app\/([^/]+)/) || hash.match(/^#\/app\/([^/]+)/);
     if (pathMatch) {
-      const appId = decodeURIComponent(pathMatch[1]);
+      const appId = decodeURIComponent(pathMatch[1]).trim();
       resetDownloadState();
+      setLoadingAppDetail(true);
+      setAppNotFoundId('');
+      let foundApp: AppItem | null = null;
       try {
-        const foundApp = await fetchAppByIdFromFirestore(appId);
-        if (foundApp) {
-          setSelectedApp(foundApp);
-          document.title = `${foundApp.name} — AppNest`;
+        foundApp = await fetchAppByIdFromFirestore(appId);
+      } catch {
+        foundApp = null;
+      }
+      if (!foundApp) {
+        try {
+          const publicList = await fetchPublicAppsFromFirestore();
+          foundApp = publicList.find((item) => item.id === appId) || null;
+        } catch {
+          foundApp = null;
+        }
+      }
+      if (foundApp) {
+        setSelectedApp(foundApp);
+        setAppNotFoundId('');
+        setLoadingAppDetail(false);
+        document.title = `${foundApp.name} — AppNest`;
+        try {
           const revList = await fetchReviewsFromFirestore(appId);
           setReviews(revList);
-        } else {
-          setToast(lang === 'bn' ? 'এই অ্যাপটি পাওয়া যায়নি।' : 'App not found.');
+        } catch {
+          setReviews([]);
         }
-      } catch {
+      } else {
+        setSelectedApp(null);
+        setLoadingAppDetail(false);
+        setAppNotFoundId(appId);
         setToast(lang === 'bn' ? 'এই অ্যাপটি পাওয়া যায়নি।' : 'App not found.');
       }
       return;
     }
 
     document.title = 'AppNest — Publish, Share & Discover Apps';
+    setLoadingAppDetail(false);
+    setAppNotFoundId('');
     setSelectedApp(null);
     resetDownloadState();
 
@@ -518,6 +544,8 @@ export default function App() {
 
   async function openAppDetail(app: AppItem) {
     resetDownloadState();
+    setLoadingAppDetail(false);
+    setAppNotFoundId('');
     setSelectedApp(app);
     setView('home');
     document.title = `${app.name} — AppNest`;
@@ -537,6 +565,8 @@ export default function App() {
 
   function goHome() {
     resetDownloadState();
+    setLoadingAppDetail(false);
+    setAppNotFoundId('');
     window.history.pushState({}, '', '/');
     document.title = 'AppNest — Publish, Share & Discover Apps';
     setSelectedApp(null);
@@ -546,6 +576,8 @@ export default function App() {
 
   function navigateTo(nextView: ViewTab) {
     resetDownloadState();
+    setLoadingAppDetail(false);
+    setAppNotFoundId('');
     setSelectedApp(null);
     setView(nextView);
     setMobileNavOpen(false);
@@ -1495,6 +1527,32 @@ export default function App() {
                 />
               </label>
               <label>
+                {t.categoryLabel}
+                <select
+                  value={editingApp.category}
+                  onChange={(e) => setEditingApp({ ...editingApp, category: e.target.value })}
+                >
+                  {CATEGORIES.slice(1).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {translateCategory(cat, lang)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {t.categoryLabel}
+                <select
+                  value={editingApp.category}
+                  onChange={(e) => setEditingApp({ ...editingApp, category: e.target.value })}
+                >
+                  {CATEGORIES.slice(1).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {translateCategory(cat, lang)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
                 {t.versionLabel}
                 <input
                   value={editingApp.version}
@@ -1637,7 +1695,38 @@ export default function App() {
       )}
 
       <main className="main-wrap">
-        {!selectedApp && view === 'home' && (
+        {!selectedApp && loadingAppDetail && (
+          <section className="detail-page">
+            <div className="empty-state">
+              <div className="empty-icon">
+                <LoaderCircle className="spin" size={26} />
+              </div>
+              <h3>{lang === 'bn' ? 'অ্যাপের তথ্য লোড হচ্ছে...' : 'Loading app details...'}</h3>
+              <p>{lang === 'bn' ? 'অনুগ্রহ করে একটু অপেক্ষা করো।' : 'Please wait a moment.'}</p>
+            </div>
+          </section>
+        )}
+
+        {!selectedApp && !loadingAppDetail && appNotFoundId && (
+          <section className="detail-page">
+            <div className="empty-state">
+              <div className="empty-icon">
+                <Smartphone size={27} />
+              </div>
+              <h3>{lang === 'bn' ? 'এই অ্যাপটি পাওয়া যায়নি' : 'App not found'}</h3>
+              <p>
+                {lang === 'bn'
+                  ? 'লিংকটি ভুল হতে পারে অথবা অ্যাপটি মুছে ফেলা বা লুকানো হয়েছে।'
+                  : 'The shared link may be invalid, or the app was removed or hidden.'}
+              </p>
+              <button className="primary-btn" onClick={goHome}>
+                <ArrowLeft size={16} /> {t.backExplore}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!selectedApp && !loadingAppDetail && !appNotFoundId && view === 'home' && (
           <>
             <section className="hero">
               <div className="hero-copy">

@@ -16,22 +16,29 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function getFirebaseProjectId(): string {
+interface FirebaseAppletConfig {
+  projectId?: string;
+  apiKey?: string;
+  firestoreDatabaseId?: string;
+}
+
+function getFirebaseConfig(): FirebaseAppletConfig {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
       if (cfg.projectId && cfg.projectId !== 'remixed-project-id') {
-        return cfg.projectId;
+        return cfg;
       }
     }
   } catch {
     // ignore missing config
   }
-  return '';
+  return {};
 }
 
-const firebaseProjectId = getFirebaseProjectId();
+const firebaseCfg = getFirebaseConfig();
+const firebaseProjectId = firebaseCfg.projectId || '';
 const firebaseAdminApp = firebaseProjectId
   ? getApps().length
     ? getApp()
@@ -200,11 +207,52 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function injectAppMetaTags(html: string, app: AppRecord, origin: string): string {
+interface ShareMetaApp {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  iconUrl?: string;
+}
+
+async function fetchPublicAppMetaFromFirestore(appId: string): Promise<ShareMetaApp | null> {
+  if (!firebaseCfg.projectId || !firebaseCfg.apiKey || !/^[a-zA-Z0-9_-]+$/.test(appId)) {
+    return null;
+  }
+  const dbId = firebaseCfg.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseCfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/apps/${encodeURIComponent(appId)}?key=${encodeURIComponent(firebaseCfg.apiKey)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const doc = (await res.json()) as {
+      fields?: Record<string, { stringValue?: string }>;
+    };
+    const fields = doc.fields;
+    if (!fields || fields.status?.stringValue !== 'public') return null;
+    return {
+      id: appId,
+      name: fields.name?.stringValue || 'AppNest App',
+      description: fields.description?.stringValue || 'Android application on AppNest',
+      version: fields.version?.stringValue || '1.0.0',
+      iconUrl: fields.iconUrl?.stringValue || '',
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function injectAppMetaTags(html: string, app: ShareMetaApp, origin: string): string {
   const title = escapeHtml(`${app.name} (v${app.version}) — AppNest`);
   const description = escapeHtml(app.description.replace(/\s+/g, ' ').slice(0, 160));
-  const imageTag = app.iconUrl
-    ? `<meta property="og:image" content="${escapeHtml(app.iconUrl.startsWith('http') ? app.iconUrl : origin + app.iconUrl)}" />`
+  const rawIcon = app.iconUrl || '';
+  const hasCrawlableIcon =
+    rawIcon.startsWith('http://') || rawIcon.startsWith('https://') || rawIcon.startsWith('/uploads/');
+  const imageTag = hasCrawlableIcon
+    ? `<meta property="og:image" content="${escapeHtml(rawIcon.startsWith('http') ? rawIcon : origin + rawIcon)}" />`
     : '';
   const shareUrl = escapeHtml(`${origin}/app/${app.id}`);
 
@@ -819,7 +867,9 @@ async function startServer() {
     app.get('/app/:id', async (req: Request, res: Response, next) => {
       try {
         const db = readDb();
-        const found = db.apps.find((item) => item.id === req.params.id);
+        const found: ShareMetaApp | null =
+          db.apps.find((item) => item.id === req.params.id) ||
+          (await fetchPublicAppMetaFromFirestore(String(req.params.id || '')));
         let template = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(req.originalUrl, template);
         if (found) {
@@ -836,9 +886,11 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/app/:id', (req: Request, res: Response) => {
+    app.get('/app/:id', async (req: Request, res: Response) => {
       const db = readDb();
-      const found = db.apps.find((item) => item.id === req.params.id);
+      const found: ShareMetaApp | null =
+        db.apps.find((item) => item.id === req.params.id) ||
+        (await fetchPublicAppMetaFromFirestore(String(req.params.id || '')));
       let html = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
       if (found) {
         const origin = `${req.protocol}://${req.get('host')}`;
