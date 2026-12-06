@@ -79,7 +79,7 @@ function GoogleLogoIcon() {
   );
 }
 
-const CHUNK_SIZE = 384 * 1024;
+const CHUNK_SIZE = 1024 * 1024;
 const MAX_APK_BYTES = 80 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_SCREENSHOTS = 8;
@@ -254,6 +254,7 @@ export default function App() {
   const [editingApp, setEditingApp] = useState<AppItem | null>(null);
   const [editApkData, setEditApkData] = useState<BufferedFile | null>(null);
   const [editSaving, setEditSaving] = useState(false);
+  const [editUploadProgress, setEditUploadProgress] = useState(0);
   const [confirmTarget, setConfirmTarget] = useState<{
     type: 'app' | 'review';
     id: string;
@@ -1143,6 +1144,15 @@ export default function App() {
       let resolvedSize = editingApp.size || '';
 
       if (editApkData) {
+        if (!user || !auth.currentUser) {
+          throw new Error(
+            lang === 'bn'
+              ? 'Google দিয়ে সাইন ইন ছাড়া APK আপলোড করা যাবে না।'
+              : 'Authentication required to upload APK.'
+          );
+        }
+
+        setEditUploadProgress(8);
         const uploadId =
           typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID === 'function'
             ? window.crypto.randomUUID()
@@ -1161,8 +1171,10 @@ export default function App() {
             totalChunks,
             content,
           });
+          setEditUploadProgress(8 + Math.round(((i + 1) / totalChunks) * 82));
         }
 
+        setEditUploadProgress(94);
         const res = await apiPost<{ app: AppItem; downloadPath?: string }>('/api/apps/finalize-upload', {
           uploadId,
           totalChunks,
@@ -1187,6 +1199,7 @@ export default function App() {
           res.downloadPath ||
           res.app.downloadPath ||
           `/api/apk/${encodeURIComponent(resolvedFileName)}`;
+        setEditUploadProgress(98);
       }
 
       const updatedPayload: AppItem = {
@@ -1229,6 +1242,7 @@ export default function App() {
       setToast(err instanceof Error ? err.message : 'Could not save app.');
     } finally {
       setEditSaving(false);
+      setTimeout(() => setEditUploadProgress(0), 1200);
     }
   }
 
@@ -1675,12 +1689,28 @@ export default function App() {
                 </span>
               </div>
 
+              {editSaving && editApkData && (
+                <div className="upload-progress" style={{ margin: '12px 0 16px' }}>
+                  <div>
+                    <span>{lang === 'bn' ? 'APK ফাইল সার্ভারে আপলোড হচ্ছে...' : 'Uploading APK to server...'}</span>
+                    <b>{editUploadProgress}%</b>
+                  </div>
+                  <div className="progress-track">
+                    <i style={{ width: `${editUploadProgress}%` }} />
+                  </div>
+                </div>
+              )}
+
               <button type="submit" className="primary-btn submit-btn" disabled={editSaving}>
                 {editSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}{' '}
                 {editSaving
-                  ? lang === 'bn'
-                    ? 'APK আপলোড ও সেভ হচ্ছে...'
-                    : 'Uploading APK & saving...'
+                  ? editApkData
+                    ? lang === 'bn'
+                      ? `APK আপলোড হচ্ছে (${editUploadProgress}%)...`
+                      : `Uploading APK (${editUploadProgress}%)...`
+                    : lang === 'bn'
+                    ? 'সেভ হচ্ছে...'
+                    : 'Saving...'
                   : t.adminSave}
               </button>
             </form>
