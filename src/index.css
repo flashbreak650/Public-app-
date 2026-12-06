@@ -1998,6 +1998,74 @@ footer {
   cursor: not-allowed;
 }
 
+.domain-help-box {
+  margin-top: 14px;
+  background: #fff8eb;
+  border: 1px solid #f5d89a;
+  border-radius: 12px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.domain-help-box strong {
+  font-size: 12px;
+  color: #7c4d00;
+}
+
+.domain-help-box p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #6b4e16;
+}
+
+.domain-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid #eed29a;
+  border-radius: 9px;
+  padding: 7px 9px;
+}
+
+.domain-copy-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #17243a;
+}
+
+.domain-copy-row button {
+  border: 1px solid #cdeedd;
+  background: #edfaf3;
+  color: #07875f;
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.domain-help-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
+  background: #17243a;
+  color: #fff;
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 @media (max-width: 760px) {
   .topbar {
     height: 66px;

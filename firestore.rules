@@ -54,6 +54,110 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidApp(data, appId) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'category', 'version', 'downloads',
+          'fileName', 'fileSize', 'downloadPath', 'ownerId', 'ownerName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'category', 'version', 'size',
+          'developer', 'packageName', 'minSdk', 'downloads', 'iconUrl',
+          'screenshotCount', 'fileName', 'fileSize', 'downloadPath',
+          'ownerId', 'ownerName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == appId
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 1000
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 50
+        && data.version is string
+        && data.version.size() >= 1
+        && data.version.size() <= 40
+        && (!('size' in data) || (data.size is string && data.size.size() <= 40))
+        && (!('developer' in data) || (data.developer is string && data.developer.size() <= 120))
+        && (!('packageName' in data) || (data.packageName is string && data.packageName.size() <= 160))
+        && (!('minSdk' in data) || (data.minSdk is string && data.minSdk.size() <= 50))
+        && data.downloads is int
+        && data.downloads >= 0
+        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 220000))
+        && (!('screenshotCount' in data) || (data.screenshotCount is int && data.screenshotCount >= 0 && data.screenshotCount <= 8))
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 160
+        && data.fileSize is int
+        && data.fileSize >= 0
+        && data.downloadPath is string
+        && data.downloadPath.size() >= 1
+        && data.downloadPath.size() <= 1000
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 120
+        && (data.status == 'public' || data.status == 'hidden')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScreenshot(data, appId) {
+      return data.keys().hasAll(['appId', 'index', 'dataUrl', 'createdAt'])
+        && data.keys().hasOnly(['appId', 'index', 'dataUrl', 'createdAt'])
+        && data.appId is string
+        && data.appId == appId
+        && isValidId(data.appId)
+        && data.index is int
+        && data.index >= 0
+        && data.index < 8
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 10
+        && data.dataUrl.size() <= 500000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReview(data, appId, reviewId) {
+      return data.keys().hasAll(['id', 'appId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
+        && data.keys().hasOnly(['id', 'appId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
+        && data.id is string
+        && data.id == reviewId
+        && isValidId(data.id)
+        && data.appId is string
+        && data.appId == appId
+        && isValidId(data.appId)
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userName is string
+        && data.userName.size() >= 1
+        && data.userName.size() <= 120
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.comment is string
+        && data.comment.size() >= 1
+        && data.comment.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGitHubSettings(data) {
+      return data.keys().hasAll(['repoUrl', 'branch', 'webhookSecret', 'updatedAt'])
+        && data.keys().hasOnly(['repoUrl', 'branch', 'webhookSecret', 'updatedAt'])
+        && data.repoUrl is string
+        && data.repoUrl.size() <= 300
+        && data.branch is string
+        && data.branch.size() >= 1
+        && data.branch.size() <= 80
+        && data.webhookSecret is string
+        && data.webhookSecret.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -76,6 +180,123 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
       allow write: if false;
+    }
+
+    match /apps/{appId} {
+      allow get: if isValidId(appId) && (
+        existing().status == 'public' ||
+        isOwner(existing().ownerId) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status == 'public'
+        || (isVerified() && resource.data.ownerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isValidId(appId)
+        && isVerified()
+        && isValidApp(incoming(), appId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().downloads == 0
+        && incoming().status == 'public'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appId)
+        && isValidApp(incoming(), appId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().status == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloads', 'updatedAt'])
+            && incoming().downloads == existing().downloads + 1
+          )
+          ||
+          (
+            isVerified()
+            && (isOwner(existing().ownerId) || isAdmin())
+            && incoming().downloads == existing().downloads
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'category', 'version', 'size',
+              'developer', 'packageName', 'minSdk', 'iconUrl',
+              'screenshotCount', 'fileName', 'fileSize', 'downloadPath',
+              'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(appId)
+        && isVerified()
+        && (isOwner(existing().ownerId) || isAdmin());
+
+      match /screenshots/{shotId} {
+        allow get: if isValidId(appId) && isValidId(shotId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isOwner(get(/databases/$(database)/documents/apps/$(appId)).data.ownerId) ||
+          isAdmin()
+        );
+        allow list: if isValidId(appId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isOwner(get(/databases/$(database)/documents/apps/$(appId)).data.ownerId) ||
+          isAdmin()
+        );
+        allow create: if isValidId(appId)
+          && isValidId(shotId)
+          && isVerified()
+          && isValidScreenshot(incoming(), appId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/apps/$(appId))
+          && (
+            get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow update: if false;
+        allow delete: if isValidId(appId)
+          && isValidId(shotId)
+          && isVerified()
+          && (
+            get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+      }
+
+      match /reviews/{reviewId} {
+        allow get: if isValidId(appId) && isValidId(reviewId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isAdmin()
+        );
+        allow list: if isValidId(appId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public' ||
+          isAdmin()
+        );
+        allow create: if isValidId(appId)
+          && isValidId(reviewId)
+          && isVerified()
+          && isValidReview(incoming(), appId, reviewId)
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/apps/$(appId))
+          && get(/databases/$(database)/documents/apps/$(appId)).data.status == 'public';
+        allow update: if false;
+        allow delete: if isValidId(appId)
+          && isValidId(reviewId)
+          && isVerified()
+          && (existing().userId == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidGitHubSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidGitHubSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['repoUrl', 'branch', 'webhookSecret', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }

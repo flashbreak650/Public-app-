@@ -22,8 +22,10 @@ export interface AppItem {
   downloads?: number;
   iconUrl: string;
   screenshots: string[];
+  screenshotCount?: number;
   fileName?: string;
   fileSize?: number;
+  downloadPath?: string;
   ownerId: string;
   ownerName?: string;
   status: 'public' | 'hidden';
@@ -79,4 +81,5 @@ export interface PublishFormState {
   developer: string;
   packageName: string;
   minSdk: string;
+  apkUrl?: string;
 }

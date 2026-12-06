@@ -60,6 +60,118 @@
         }
       },
       "required": ["uid", "role"]
+    },
+    "AppEntry": {
+      "title": "AppEntry",
+      "description": "Published Android application metadata stored persistently in Firestore",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "size": { "type": "string", "maxLength": 40 },
+        "developer": { "type": "string", "maxLength": 120 },
+        "packageName": { "type": "string", "maxLength": 160 },
+        "minSdk": { "type": "string", "maxLength": 50 },
+        "downloads": { "type": "integer" },
+        "iconUrl": { "type": "string", "maxLength": 220000 },
+        "screenshotCount": { "type": "integer" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileSize": { "type": "integer" },
+        "downloadPath": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["public", "hidden"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "category",
+        "version",
+        "downloads",
+        "fileName",
+        "fileSize",
+        "downloadPath",
+        "ownerId",
+        "ownerName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppScreenshot": {
+      "title": "AppScreenshot",
+      "description": "Compressed screenshot image for an app",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": { "type": "integer" },
+        "dataUrl": { "type": "string", "minLength": 10, "maxLength": 500000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "index", "dataUrl", "createdAt"]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "User review and rating on a published app",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appId", "userId", "userName", "rating", "comment", "createdAt"]
+    },
+    "GitHubSettings": {
+      "title": "GitHubSettings",
+      "description": "Admin-only GitHub repository and sync settings",
+      "type": "object",
+      "properties": {
+        "repoUrl": { "type": "string", "maxLength": 300 },
+        "branch": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "webhookSecret": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["repoUrl", "branch", "webhookSecret", "updatedAt"]
     }
   },
   "firestore": {
@@ -70,6 +182,22 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Stores authorized AppNest administrators."
+    },
+    "/apps/{appId}": {
+      "schema": { "$ref": "#/entities/AppEntry" },
+      "description": "Persistent catalog of published Android apps."
+    },
+    "/apps/{appId}/screenshots/{shotId}": {
+      "schema": { "$ref": "#/entities/AppScreenshot" },
+      "description": "Compressed screenshot images scoped to a parent app."
+    },
+    "/apps/{appId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/AppReview" },
+      "description": "User ratings and reviews scoped to a parent app."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/GitHubSettings" },
+      "description": "Admin-only platform configuration documents."
     }
   }
 }

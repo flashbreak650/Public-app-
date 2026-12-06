@@ -32,9 +32,27 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { apiDelete, apiGet, apiPost, apiPut, getStoredUser, setStoredUser } from './api';
+import { apiDelete, apiPost, apiPut, getStoredUser, setStoredUser } from './api';
 import { parseApkBytes } from './apkParser';
-import { auth, signInWithGoogleOneClick, signOutGoogle, subscribeToAuth } from './firebase';
+import {
+  auth,
+  createAppInFirestore,
+  createReviewInFirestore,
+  deleteAppFromFirestore,
+  deleteReviewFromFirestore,
+  fetchAdminDataFromFirestore,
+  fetchAppByIdFromFirestore,
+  fetchMyAppsFromFirestore,
+  fetchPublicAppsFromFirestore,
+  fetchReviewsFromFirestore,
+  FIREBASE_PROJECT_ID,
+  incrementAppDownloadInFirestore,
+  saveGitHubSettingsInFirestore,
+  signInWithGoogleOneClick,
+  signOutGoogle,
+  subscribeToAuth,
+  updateAppInFirestore,
+} from './firebase';
 import { COPY, getStoredLang, Lang, setStoredLang, translateCategory } from './i18n';
 import { AdminOverview, AppItem, CATEGORIES, GitHubSyncConfig, PublishFormState, ReviewItem, UserSession } from './types';
 
@@ -133,6 +151,63 @@ function formatBytes(size: number): string {
   return `${Math.max(1, Math.ceil(size / 1024))} KB`;
 }
 
+async function compressImageToDataUrl(
+  bytes: Uint8Array,
+  mime: string,
+  maxDimension: number,
+  maxChars: number,
+  preferPng = false
+): Promise<string> {
+  const rawBlob = new Blob([bytes.slice().buffer], { type: mime });
+  const rawBase64 = `data:${mime};base64,${uint8ToBase64(bytes)}`;
+  if (rawBase64.length <= Math.min(maxChars, 90000) && preferPng) {
+    return rawBase64;
+  }
+
+  return new Promise<string>((resolve) => {
+    const objectUrl = URL.createObjectURL(rawBlob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDimension / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round((img.width || maxDimension) * scale));
+        const height = Math.max(1, Math.round((img.height || maxDimension) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(rawBase64.slice(0, maxChars));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let result = preferPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/webp', 0.84);
+        if (!result.startsWith('data:image/')) {
+          result = canvas.toDataURL('image/jpeg', 0.84);
+        }
+        if (result.length > maxChars) {
+          result = canvas.toDataURL('image/webp', 0.72);
+        }
+        if (result.length > maxChars) {
+          result = canvas.toDataURL('image/jpeg', 0.65);
+        }
+        URL.revokeObjectURL(objectUrl);
+        resolve(result.length <= maxChars ? result : '');
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(rawBase64.length <= maxChars ? rawBase64 : '');
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(rawBase64.length <= maxChars ? rawBase64 : '');
+    };
+    img.src = objectUrl;
+  });
+}
+
 async function copyTextUniversally(text: string): Promise<boolean> {
   if (navigator.clipboard && window.isSecureContext) {
     try {
@@ -164,6 +239,7 @@ export default function App() {
   const t = COPY[lang];
 
   const [apps, setApps] = useState<AppItem[]>([]);
+  const [myAppsList, setMyAppsList] = useState<AppItem[]>([]);
   const [selectedApp, setSelectedApp] = useState<AppItem | null>(null);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [user, setUser] = useState<UserSession | null>(() => getStoredUser());
@@ -180,6 +256,8 @@ export default function App() {
   const [confirmTarget, setConfirmTarget] = useState<{
     type: 'app' | 'review';
     id: string;
+    appId?: string;
+    downloadPath?: string;
     label: string;
   } | null>(null);
   const [confirmDeleting, setConfirmDeleting] = useState(false);
@@ -211,6 +289,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [domainAuthError, setDomainAuthError] = useState(false);
   const [pendingAction, setPendingAction] = useState<'admin' | 'publish' | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
@@ -230,6 +309,7 @@ export default function App() {
     developer: '',
     packageName: '',
     minSdk: '',
+    apkUrl: '',
   });
 
   const [reviewComment, setReviewComment] = useState('');
@@ -288,8 +368,8 @@ export default function App() {
 
   async function loadPublicApps() {
     try {
-      const data = await apiGet<{ apps: AppItem[] }>('/api/apps');
-      setApps(data.apps || []);
+      const publicApps = await fetchPublicAppsFromFirestore();
+      setApps(publicApps);
     } catch {
       setToast(lang === 'bn' ? 'অ্যাপ লোড করা যায়নি। আবার চেষ্টা করো।' : 'Could not load apps. Please try again.');
     } finally {
@@ -297,11 +377,20 @@ export default function App() {
     }
   }
 
+  async function loadMyApps(uid: string) {
+    try {
+      const list = await fetchMyAppsFromFirestore(uid);
+      setMyAppsList(list);
+    } catch {
+      setMyAppsList([]);
+    }
+  }
+
   async function fetchAdminOverview() {
     setAdminLoading(true);
     setAdminError('');
     try {
-      const data = await apiGet<AdminOverview>('/api/admin/overview');
+      const data = await fetchAdminDataFromFirestore();
       setAdminData(data);
       setGhForm({
         repoUrl: data.github?.repoUrl || '',
@@ -340,12 +429,14 @@ export default function App() {
       const appId = decodeURIComponent(pathMatch[1]);
       resetDownloadState();
       try {
-        const appRes = await apiGet<{ app: AppItem }>(`/api/apps/${appId}`);
-        if (appRes.app) {
-          setSelectedApp(appRes.app);
-          document.title = `${appRes.app.name} — AppNest`;
-          const revRes = await apiGet<{ reviews: ReviewItem[] }>(`/api/apps/${appId}/reviews`);
-          setReviews(revRes.reviews || []);
+        const foundApp = await fetchAppByIdFromFirestore(appId);
+        if (foundApp) {
+          setSelectedApp(foundApp);
+          document.title = `${foundApp.name} — AppNest`;
+          const revList = await fetchReviewsFromFirestore(appId);
+          setReviews(revList);
+        } else {
+          setToast(lang === 'bn' ? 'এই অ্যাপটি পাওয়া যায়নি।' : 'App not found.');
         }
       } catch {
         setToast(lang === 'bn' ? 'এই অ্যাপটি পাওয়া যায়নি।' : 'App not found.');
@@ -374,8 +465,14 @@ export default function App() {
     const unsubscribeAuth = subscribeToAuth((session) => {
       setStoredUser(session);
       setUser(session);
-      if (session && (window.location.pathname === '/admin' || window.location.hash === '#/admin')) {
-        fetchAdminOverview();
+      if (session) {
+        setDomainAuthError(false);
+        loadMyApps(session.userId);
+        if (window.location.pathname === '/admin' || window.location.hash === '#/admin') {
+          fetchAdminOverview();
+        }
+      } else {
+        setMyAppsList([]);
       }
     });
     const onPopOrHash = () => {
@@ -403,8 +500,9 @@ export default function App() {
 
   const myApps = useMemo(() => {
     if (!user) return [];
+    if (myAppsList.length) return myAppsList;
     return apps.filter((item) => item.ownerId === user.userId);
-  }, [apps, user]);
+  }, [apps, myAppsList, user]);
 
   const filteredAdminApps = useMemo(() => {
     if (!adminData) return [];
@@ -426,8 +524,12 @@ export default function App() {
     window.history.pushState({}, '', `/app/${app.id}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     try {
-      const res = await apiGet<{ reviews: ReviewItem[] }>(`/api/apps/${app.id}/reviews`);
-      setReviews(res.reviews || []);
+      const [fullApp, revList] = await Promise.all([
+        fetchAppByIdFromFirestore(app.id),
+        fetchReviewsFromFirestore(app.id),
+      ]);
+      if (fullApp) setSelectedApp(fullApp);
+      setReviews(revList);
     } catch {
       setReviews([]);
     }
@@ -452,6 +554,7 @@ export default function App() {
       window.history.pushState({}, '', '/publish');
     } else if (nextView === 'mine') {
       window.history.pushState({}, '', '/mine');
+      if (user) loadMyApps(user.userId);
     } else if (nextView === 'admin') {
       openAdminDashboard();
     } else {
@@ -462,11 +565,14 @@ export default function App() {
   async function handleGoogleSignIn() {
     if (authLoading) return;
     setAuthLoading(true);
+    setDomainAuthError(false);
     try {
       const session = await signInWithGoogleOneClick();
       setStoredUser(session);
       setUser(session);
       setAuthModalOpen(false);
+      setDomainAuthError(false);
+      loadMyApps(session.userId);
       setToast(lang === 'bn' ? `স্বাগতম, ${session.name}!` : `Welcome, ${session.name}!`);
 
       if (view === 'admin' || pendingAction === 'admin') {
@@ -480,7 +586,17 @@ export default function App() {
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (code === 'auth/unauthorized-domain') {
+        setDomainAuthError(true);
+        if (view !== 'admin') {
+          setAuthModalOpen(true);
+        }
+        setToast(
+          lang === 'bn'
+            ? `এই ডোমেইনটি (${window.location.hostname}) Firebase Authorized domains-এ যোগ করতে হবে।`
+            : `Please add ${window.location.hostname} to Firebase Authorized domains.`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setToast(lang === 'bn' ? 'সাইন ইন বাতিল করা হয়েছে।' : 'Sign-in cancelled.');
       } else if (code === 'auth/popup-blocked') {
         setToast(
@@ -653,32 +769,22 @@ export default function App() {
     input.value = '';
   }
 
-  async function uploadMediaBytes(file: BufferedFile, kind: 'icon' | 'screenshot', uploadId: string): Promise<string> {
-    if (file.size > MAX_IMAGE_BYTES) {
-      throw new Error(`${file.name}: Max 4 MB allowed.`);
-    }
-    const content = uint8ToBase64(file.bytes);
-    const data = await apiPost<{ path: string }>('/api/apps/upload-image', {
-      uploadId,
-      kind,
-      contentType: file.type,
-      content,
-    });
-    return data.path;
-  }
-
   async function publishNow() {
     const activeUser = getStoredUser();
-    if (!activeUser) {
+    if (!activeUser || !auth.currentUser) {
       setPendingAction('publish');
       setAuthModalOpen(true);
       return;
     }
-    if (!form.name.trim() || !form.description.trim() || !apkData) {
+
+    const externalApkUrl = (form.apkUrl || '').trim();
+    const hasExternalApkUrl = /^https?:\/\/.+/i.test(externalApkUrl);
+
+    if (!form.name.trim() || !form.description.trim() || (!apkData && !hasExternalApkUrl)) {
       setToast(
         lang === 'bn'
-          ? 'অ্যাপের নাম, বিবরণ এবং APK ফাইল দিতে হবে।'
-          : 'Please enter app name, description, and select an APK file.'
+          ? 'অ্যাপের নাম, বিবরণ এবং APK ফাইল বা ডাইরেক্ট APK লিংক দিতে হবে।'
+          : 'Please enter app name, description, and select an APK file or direct APK URL.'
       );
       return;
     }
@@ -687,59 +793,97 @@ export default function App() {
       typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID === 'function'
         ? window.crypto.randomUUID()
         : `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const totalChunks = Math.max(1, Math.ceil(apkData.bytes.byteLength / CHUNK_SIZE));
 
     try {
       setSubmitting(true);
-      setUploadProgress(0);
+      setUploadProgress(5);
 
-      let iconPath = '';
-      const screenshotPaths: string[] = [];
-
+      let iconUrl = '';
       if (iconData) {
-        iconPath = await uploadMediaBytes(iconData, 'icon', uploadId);
+        iconUrl = await compressImageToDataUrl(iconData.bytes, iconData.type, 192, 160000, true);
       }
 
+      const compressedShots: string[] = [];
       for (const shot of screenshotData.slice(0, MAX_SCREENSHOTS)) {
-        screenshotPaths.push(await uploadMediaBytes(shot, 'screenshot', uploadId));
+        const dataUrl = await compressImageToDataUrl(shot.bytes, shot.type, 1080, 380000, false);
+        if (dataUrl) compressedShots.push(dataUrl);
       }
+      setUploadProgress(20);
 
-      for (let i = 0; i < totalChunks; i++) {
-        const slice = apkData.bytes.subarray(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, apkData.bytes.byteLength));
-        const content = uint8ToBase64(slice);
-        await apiPost('/api/apps/upload-chunk', {
+      let resolvedDownloadPath = externalApkUrl;
+      let resolvedFileName = apkData?.name || `${form.name.trim().replace(/\s+/g, '_')}.apk`;
+      let resolvedFileSize = apkData?.size || 0;
+
+      if (apkData) {
+        const totalChunks = Math.max(1, Math.ceil(apkData.bytes.byteLength / CHUNK_SIZE));
+        for (let i = 0; i < totalChunks; i++) {
+          const slice = apkData.bytes.subarray(
+            i * CHUNK_SIZE,
+            Math.min((i + 1) * CHUNK_SIZE, apkData.bytes.byteLength)
+          );
+          const content = uint8ToBase64(slice);
+          await apiPost('/api/apps/upload-chunk', {
+            uploadId,
+            index: i,
+            totalChunks,
+            content,
+          });
+          setUploadProgress(20 + Math.round(((i + 1) / totalChunks) * 65));
+        }
+
+        const res = await apiPost<{ app: AppItem; downloadPath?: string }>('/api/apps/finalize-upload', {
           uploadId,
-          index: i,
           totalChunks,
-          content,
+          fileName: apkData.name,
+          fileSize: apkData.size,
+          name: form.name,
+          description: form.description,
+          category: form.category,
+          version: form.version,
+          size: form.size,
+          iconPath: '',
+          screenshotPaths: [],
+          developer: form.developer || activeUser.name,
+          packageName: form.packageName,
+          minSdk: form.minSdk,
         });
-        setUploadProgress(Math.round(((i + 1) / totalChunks) * 90));
+
+        resolvedFileName = res.app.fileName || resolvedFileName;
+        resolvedFileSize = res.app.fileSize || resolvedFileSize;
+        if (!hasExternalApkUrl) {
+          resolvedDownloadPath = res.downloadPath || res.app.downloadPath || `/api/apps/${res.app.id}/download`;
+        }
       }
 
-      const res = await apiPost<{ app: AppItem }>('/api/apps/finalize-upload', {
-        uploadId,
-        totalChunks,
-        fileName: apkData.name,
-        fileSize: apkData.size,
+      setUploadProgress(92);
+
+      const createdApp = await createAppInFirestore({
+        id: uploadId,
         name: form.name,
         description: form.description,
         category: form.category,
-        version: form.version,
-        size: form.size,
-        iconPath,
-        screenshotPaths,
+        version: form.version || '1.0.0',
+        size: form.size || (resolvedFileSize ? formatBytes(resolvedFileSize) : ''),
         developer: form.developer || activeUser.name,
         packageName: form.packageName,
         minSdk: form.minSdk,
+        iconUrl,
+        screenshots: compressedShots,
+        fileName: resolvedFileName,
+        fileSize: resolvedFileSize,
+        downloadPath: resolvedDownloadPath,
+        ownerId: auth.currentUser.uid,
+        ownerName: activeUser.name,
       });
 
       setUploadProgress(100);
-      setApps((prev) => [res.app, ...prev]);
-      setSelectedApp(res.app);
+      setApps((prev) => [createdApp, ...prev]);
+      setMyAppsList((prev) => [createdApp, ...prev]);
+      setSelectedApp(createdApp);
       setReviews([]);
       setView('home');
-      document.title = `${res.app.name} — AppNest`;
-      window.history.pushState({}, '', `/app/${res.app.id}`);
+      document.title = `${createdApp.name} — AppNest`;
+      window.history.pushState({}, '', `/app/${createdApp.id}`);
       setForm({
         name: '',
         description: '',
@@ -749,14 +893,15 @@ export default function App() {
         developer: '',
         packageName: '',
         minSdk: '',
+        apkUrl: '',
       });
       setApkData(null);
       setApkAutoSummary('');
       clearBufferedMedia();
       setToast(
         lang === 'bn'
-          ? 'APK আপলোড হয়ে পাবলিশ হয়েছে! এখন রিয়েল শেয়ার লিংক কপি করে পাঠাতে পারো।'
-          : 'APK uploaded and published! Copy the real share link to send anywhere.'
+          ? 'অ্যাপ স্থায়ীভাবে পাবলিশ হয়েছে! এখন রিয়েল শেয়ার লিংক কপি করে পাঠাতে পারো।'
+          : 'App published permanently! Copy the real share link to send anywhere.'
       );
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Upload failed. Please try again.');
@@ -774,6 +919,29 @@ export default function App() {
   async function handleDownloadApp(app: AppItem) {
     if (isDownloading) return;
 
+    const rawPath = (app.downloadPath || '').trim();
+    const downloadUrl = rawPath || `/api/apps/${app.id}/download`;
+    const fileName = app.fileName || `${app.name}.apk`;
+
+    if (/^https?:\/\//i.test(downloadUrl)) {
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = fileName;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      await incrementAppDownloadInFirestore(app.id);
+      setSelectedApp((prev) => (prev ? { ...prev, downloads: (prev.downloads || 0) + 1 } : prev));
+      setApps((prev) =>
+        prev.map((item) => (item.id === app.id ? { ...item, downloads: (item.downloads || 0) + 1 } : item))
+      );
+      setToast(lang === 'bn' ? `${app.name} ডাউনলোড শুরু হয়েছে!` : `${app.name} download started!`);
+      return;
+    }
+
     const controller = new AbortController();
     downloadAbortRef.current = controller;
 
@@ -783,13 +951,16 @@ export default function App() {
     setDownloadTotalBytes(app.fileSize || 0);
 
     try {
-      const meta = await apiGet<{ url?: string; fileName?: string }>(`/api/apps/${app.id}/download-url`);
-      const downloadUrl = meta.url || `/api/apps/${app.id}/download`;
-      const fileName = meta.fileName || app.fileName || `${app.name}.apk`;
-
-      const response = await fetch(downloadUrl, { signal: controller.signal });
+      const urlWithQuery = downloadUrl.includes('?')
+        ? downloadUrl
+        : `${downloadUrl}?name=${encodeURIComponent(fileName)}`;
+      const response = await fetch(urlWithQuery, { signal: controller.signal });
       if (!response.ok) {
-        throw new Error('Download failed.');
+        throw new Error(
+          lang === 'bn'
+            ? 'APK ফাইলটি সার্ভারে পাওয়া যায়নি। Admin থেকে পুনরায় APK বা ডাইরেক্ট লিংক যোগ করুন।'
+            : 'APK file not found on server. Please re-upload or set a direct APK URL.'
+        );
       }
 
       const contentLength = Number(response.headers.get('Content-Length') || 0);
@@ -833,6 +1004,7 @@ export default function App() {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
 
+      await incrementAppDownloadInFirestore(app.id);
       setSelectedApp((prev) => (prev ? { ...prev, downloads: (prev.downloads || 0) + 1 } : prev));
       setApps((prev) =>
         prev.map((item) => (item.id === app.id ? { ...item, downloads: (item.downloads || 0) + 1 } : item))
@@ -859,7 +1031,7 @@ export default function App() {
   async function handleReviewSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedApp) return;
-    if (!user) {
+    if (!user || !auth.currentUser) {
       setAuthModalOpen(true);
       return;
     }
@@ -867,11 +1039,8 @@ export default function App() {
 
     try {
       setSubmitting(true);
-      const data = await apiPost<{ review: ReviewItem }>(`/api/apps/${selectedApp.id}/reviews`, {
-        rating: reviewRating,
-        comment: reviewComment,
-      });
-      setReviews((prev) => [data.review, ...prev]);
+      const newReview = await createReviewInFirestore(selectedApp.id, reviewRating, reviewComment, user);
+      setReviews((prev) => [newReview, ...prev]);
       setReviewComment('');
       setToast(lang === 'bn' ? 'তোমার রিভিউ যোগ হয়েছে।' : 'Review posted!');
     } catch (err) {
@@ -904,26 +1073,26 @@ export default function App() {
   async function handleToggleAppVisibility(app: AppItem) {
     const nextStatus = app.status === 'public' ? 'hidden' : 'public';
     try {
-      const data = await apiPut<{ app: AppItem }>(`/api/admin/apps/${app.id}`, {
-        status: nextStatus,
-      });
+      await updateAppInFirestore(app.id, { status: nextStatus });
+      const updatedApp: AppItem = { ...app, status: nextStatus };
       setAdminData((prev) =>
         prev
           ? {
               ...prev,
               stats: {
                 ...prev.stats,
-                publishedApps: prev.apps.filter((a) => (a.id === app.id ? data.app.status : a.status) === 'public')
+                publishedApps: prev.apps.filter((a) => (a.id === app.id ? nextStatus : a.status) === 'public')
                   .length,
-                hiddenApps: prev.apps.filter((a) => (a.id === app.id ? data.app.status : a.status) === 'hidden')
+                hiddenApps: prev.apps.filter((a) => (a.id === app.id ? nextStatus : a.status) === 'hidden')
                   .length,
               },
-              apps: prev.apps.map((item) => (item.id === app.id ? data.app : item)),
+              apps: prev.apps.map((item) => (item.id === app.id ? updatedApp : item)),
             }
           : prev
       );
       await loadPublicApps();
-      setToast(lang === 'bn' ? 'অ্যাপের পরিবর্তন সংরক্ষণ হয়েছে।' : 'App status updated.');
+      if (user) loadMyApps(user.userId);
+      setToast(lang === 'bn' ? 'অ্যাপের পরিবর্তন স্থায়ীভাবে সেভ হয়েছে।' : 'App status saved.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Update failed.');
     }
@@ -934,24 +1103,26 @@ export default function App() {
     if (!editingApp) return;
     try {
       setEditSaving(true);
-      const data = await apiPut<{ app: AppItem }>(`/api/admin/apps/${editingApp.id}`, {
+      await updateAppInFirestore(editingApp.id, {
         name: editingApp.name,
         description: editingApp.description,
         category: editingApp.category,
         version: editingApp.version,
         developer: editingApp.developer,
+        downloadPath: editingApp.downloadPath,
       });
       setAdminData((prev) =>
         prev
           ? {
               ...prev,
-              apps: prev.apps.map((item) => (item.id === data.app.id ? data.app : item)),
+              apps: prev.apps.map((item) => (item.id === editingApp.id ? editingApp : item)),
             }
           : prev
       );
       await loadPublicApps();
+      if (user) loadMyApps(user.userId);
       setEditingApp(null);
-      setToast(lang === 'bn' ? 'অ্যাপের তথ্য আপডেট হয়েছে।' : 'App details updated.');
+      setToast(lang === 'bn' ? 'অ্যাপের তথ্য স্থায়ীভাবে আপডেট হয়েছে।' : 'App details saved.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Could not save app.');
     } finally {
@@ -979,6 +1150,7 @@ export default function App() {
     setConfirmTarget({
       type: 'app',
       id: app.id,
+      downloadPath: app.downloadPath,
       label: app.name,
     });
   }
@@ -987,6 +1159,7 @@ export default function App() {
     setConfirmTarget({
       type: 'review',
       id: rev.id,
+      appId: rev.appId,
       label: rev.userName,
     });
   }
@@ -997,8 +1170,17 @@ export default function App() {
 
     if (confirmTarget.type === 'app') {
       const appId = confirmTarget.id;
+      const dlPath = confirmTarget.downloadPath || '';
       try {
-        await apiDelete(`/api/admin/apps/${appId}`);
+        await deleteAppFromFirestore(appId);
+        if (dlPath.startsWith('/api/apk/')) {
+          const storedName = dlPath.slice('/api/apk/'.length).split('?')[0];
+          if (storedName) {
+            apiDelete(`/api/apk/${storedName}`).catch(() => {});
+          }
+        }
+        apiDelete(`/api/admin/apps/${appId}`).catch(() => {});
+
         setAdminData((prev) => {
           if (!prev) return prev;
           const remainingApps = prev.apps.filter((a) => a.id !== appId);
@@ -1019,11 +1201,12 @@ export default function App() {
           };
         });
         setApps((prev) => prev.filter((a) => a.id !== appId));
+        setMyAppsList((prev) => prev.filter((a) => a.id !== appId));
         if (selectedApp?.id === appId) {
           setSelectedApp(null);
         }
         setConfirmTarget(null);
-        setToast(lang === 'bn' ? 'অ্যাপ মুছে ফেলা হয়েছে।' : 'App deleted.');
+        setToast(lang === 'bn' ? 'অ্যাপ স্থায়ীভাবে মুছে ফেলা হয়েছে — আর আসবে না।' : 'App permanently deleted.');
       } catch (err) {
         setToast(err instanceof Error ? err.message : 'Delete failed.');
       } finally {
@@ -1033,8 +1216,11 @@ export default function App() {
     }
 
     const reviewId = confirmTarget.id;
+    const reviewAppId = confirmTarget.appId || '';
     try {
-      await apiDelete(`/api/admin/reviews/${reviewId}`);
+      if (reviewAppId) {
+        await deleteReviewFromFirestore(reviewAppId, reviewId);
+      }
       setAdminData((prev) =>
         prev
           ? {
@@ -1048,7 +1234,7 @@ export default function App() {
           : prev
       );
       setConfirmTarget(null);
-      setToast(lang === 'bn' ? 'রিভিউ মুছে ফেলা হয়েছে।' : 'Review deleted.');
+      setToast(lang === 'bn' ? 'রিভিউ স্থায়ীভাবে মুছে ফেলা হয়েছে।' : 'Review deleted.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Could not delete review.');
     } finally {
@@ -1060,9 +1246,22 @@ export default function App() {
     e.preventDefault();
     try {
       setGhSaving(true);
-      const res = await apiPut<{ github: GitHubSyncConfig }>('/api/admin/github/config', ghForm);
-      setAdminData((prev) => (prev ? { ...prev, github: res.github } : prev));
-      setToast(lang === 'bn' ? 'GitHub সেটিংস সেভ হয়েছে।' : 'GitHub settings saved.');
+      await saveGitHubSettingsInFirestore(ghForm.repoUrl, ghForm.branch, ghForm.webhookSecret);
+      apiPut<{ github: GitHubSyncConfig }>('/api/admin/github/config', ghForm).catch(() => {});
+      setAdminData((prev) =>
+        prev
+          ? {
+              ...prev,
+              github: {
+                ...prev.github,
+                repoUrl: ghForm.repoUrl,
+                branch: ghForm.branch,
+                webhookSecret: ghForm.webhookSecret,
+              },
+            }
+          : prev
+      );
+      setToast(lang === 'bn' ? 'GitHub সেটিংস স্থায়ীভাবে সেভ হয়েছে।' : 'GitHub settings saved.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Could not save GitHub settings.');
     } finally {
@@ -1309,6 +1508,14 @@ export default function App() {
                   onChange={(e) => setEditingApp({ ...editingApp, developer: e.target.value })}
                 />
               </label>
+              <label>
+                {t.apkUrlLabel}
+                <input
+                  value={editingApp.downloadPath || ''}
+                  onChange={(e) => setEditingApp({ ...editingApp, downloadPath: e.target.value })}
+                  placeholder={t.apkUrlPh}
+                />
+              </label>
               <button type="submit" className="primary-btn submit-btn" disabled={editSaving}>
                 {editSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {t.adminSave}
               </button>
@@ -1398,6 +1605,33 @@ export default function App() {
               {authLoading ? <LoaderCircle className="spin" size={18} /> : <GoogleLogoIcon />}
               <span>{authLoading ? t.signingIn : t.googleSignInBtn}</span>
             </button>
+
+            {domainAuthError && (
+              <div className="domain-help-box">
+                <strong>{t.domainAuthTitle}</strong>
+                <p>{t.domainAuthDesc}</p>
+                <div className="domain-copy-row">
+                  <code>{window.location.hostname}</code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextUniversally(window.location.hostname);
+                      setToast(ok ? `${window.location.hostname} copied!` : window.location.hostname);
+                    }}
+                  >
+                    {t.copyDomain}
+                  </button>
+                </div>
+                <a
+                  className="domain-help-link"
+                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t.openFirebaseAuth} <ArrowUpRight size={14} />
+                </a>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1601,6 +1835,33 @@ export default function App() {
                   {authLoading ? <LoaderCircle className="spin" size={18} /> : <GoogleLogoIcon />}
                   <span>{authLoading ? t.signingIn : t.googleSignInBtn}</span>
                 </button>
+
+                {domainAuthError && (
+                  <div className="domain-help-box">
+                    <strong>{t.domainAuthTitle}</strong>
+                    <p>{t.domainAuthDesc}</p>
+                    <div className="domain-copy-row">
+                      <code>{window.location.hostname}</code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyTextUniversally(window.location.hostname);
+                          setToast(ok ? `${window.location.hostname} copied!` : window.location.hostname);
+                        }}
+                      >
+                        {t.copyDomain}
+                      </button>
+                    </div>
+                    <a
+                      className="domain-help-link"
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t.openFirebaseAuth} <ArrowUpRight size={14} />
+                    </a>
+                  </div>
+                )}
               </div>
             ) : (
               <>
@@ -2045,6 +2306,16 @@ export default function App() {
                 </label>
               </div>
 
+              <label>
+                {t.apkUrlLabel}
+                <input
+                  type="url"
+                  value={form.apkUrl || ''}
+                  onChange={(e) => setForm({ ...form, apkUrl: e.target.value })}
+                  placeholder={t.apkUrlPh}
+                />
+              </label>
+
               <div className="form-section-title separated">
                 <span>03</span>
                 <div>
@@ -2127,7 +2398,10 @@ export default function App() {
                 <span>{t.publishNote}</span>
               </div>
 
-              <button className="primary-btn submit-btn" disabled={submitting || parsingApk || !apkData}>
+              <button
+                className="primary-btn submit-btn"
+                disabled={submitting || parsingApk || (!apkData && !/^https?:\/\/.+/i.test((form.apkUrl || '').trim()))}
+              >
                 {submitting ? <LoaderCircle className="spin" size={18} /> : <CloudUpload size={18} />}{' '}
                 {submitting ? `${t.uploadingPct} ${uploadProgress}%...` : t.uploadAndPublish}
               </button>

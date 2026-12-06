@@ -39,9 +39,12 @@ const firebaseAdminApp = firebaseProjectId
   : null;
 
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(__dirname, 'data');
+const STORAGE_ROOT = process.env.APPNEST_STORAGE_DIR
+  ? path.resolve(process.env.APPNEST_STORAGE_DIR)
+  : __dirname;
+const DATA_DIR = path.join(STORAGE_ROOT, 'data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
-const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
+const UPLOADS_DIR = path.join(STORAGE_ROOT, 'uploads');
 const MEDIA_DIR = path.join(UPLOADS_DIR, 'media');
 const APKS_DIR = path.join(UPLOADS_DIR, 'apks');
 const CHUNKS_DIR = path.join(UPLOADS_DIR, 'chunks');
@@ -456,10 +459,68 @@ async function startServer() {
       db.apps.unshift(newApp);
       writeDb(db);
 
-      res.json({ app: stripPrivateAppFields(newApp) });
+      res.json({
+        app: {
+          ...stripPrivateAppFields(newApp),
+          downloadPath: `/api/apk/${encodeURIComponent(assembledName)}`,
+        },
+        storedFileName: assembledName,
+        downloadPath: `/api/apk/${encodeURIComponent(assembledName)}`,
+      });
     } catch {
       res.status(500).json({ error: 'APK ফাইল সংরক্ষণ করা যায়নি। আবার চেষ্টা করো।' });
     }
+  });
+
+  // Direct APK streaming by stored filename (independent of db.json)
+  app.get('/api/apk/:storedFileName', (req: Request, res: Response) => {
+    const safeStored = path.basename(String(req.params.storedFileName || ''));
+    if (!safeStored || safeStored.includes('..')) {
+      res.status(400).json({ error: 'Invalid file name.' });
+      return;
+    }
+    const filePath = path.join(APKS_DIR, safeStored);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'APK ফাইলটি সার্ভারে পাওয়া যায়নি।' });
+      return;
+    }
+    const stat = fs.statSync(filePath);
+    const requestedName =
+      typeof req.query.name === 'string' && req.query.name.trim()
+        ? sanitizeFileName(req.query.name.trim())
+        : sanitizeFileName(safeStored);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${requestedName}"`);
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  app.delete('/api/apk/:storedFileName', async (req: Request, res: Response) => {
+    const user = await getRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const safeStored = path.basename(String(req.params.storedFileName || ''));
+    if (!safeStored || safeStored.includes('..')) {
+      res.status(400).json({ error: 'Invalid file name.' });
+      return;
+    }
+    const filePath = path.join(APKS_DIR, safeStored);
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    res.json({ ok: true });
   });
 
   // Single app detail
